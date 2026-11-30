@@ -14,9 +14,24 @@
         )
     }
     
-    x <- admisc::recreate(substitute(x))
+    xarg <- substitute(x)
+    x <- admisc::recreate(xarg)
     if (!missing(y)) {
         y <- admisc::recreate(substitute(y))
+    }
+
+    explicit.relation <- !missing(relation)
+    if (length(relation) == 1 && nec(relation)) {
+        relation <- "necessity"
+    }
+    else if (length(relation) == 1 && suf(relation)) {
+        relation <- "sufficiency"
+    }
+    else {
+        admisc::stopError(
+            "The relation should be either \"necessity\" or \"sufficiency\".",
+            ... = ...
+        )
     }
     
     via.web <- FALSE
@@ -31,22 +46,44 @@
     xname <- yname <- ""
     minus <- rawToChar(as.raw(c(226, 128, 147)))
     
-    if (is.vector(drop(x)) & is.character(x) & any(grepl("\\$solution", funargs["x"]))) {
-        x <- list(x)
+    fit <- NULL
+    if (inherits(x, "QCA_min")) {
+        fit <- x
+        x <- fit$solution
     }
-    
-    if (is.list(x)) {
-        
-        if (any(grepl("\\$solution", funargs["x"]))) {
-            model <- TRUE
-            obj <- get(unlist(strsplit(funargs["x"], split = "[$]"))[1])
-            data <- obj$tt$initial.data
-            y <- obj$tt$options$outcome
-            if (obj$tt$options$neg.out) {
-                y <- paste("~", y, sep = "")
-            }
-            x <- paste(unlist(x), collapse = " + ") 
+    else {
+        while (
+            is.call(xarg) && is.symbol(xarg[[1]]) &&
+            is.element(as.character(xarg[[1]]), c("[", "[["))
+        ) {
+            xarg <- xarg[[2]]
         }
+        if (
+            is.call(xarg) && identical(xarg[[1]], as.name("$")) &&
+            identical(as.character(xarg[[3]]), "solution")
+        ) {
+            object <- eval.parent(xarg[[2]])
+            if (inherits(object, "QCA_min")) {
+                fit <- object
+            }
+        }
+    }
+
+    if (!is.null(fit)) {
+        if (!length(x) || (is.list(x) && length(x) != 1)) {
+            admisc::stopError("Select a single solution to plot.", ... = ...)
+        }
+        model <- TRUE
+        if (missing(data)) {
+            data <- fit$tt$initial.data
+        }
+        if (missing(y)) {
+            y <- fit$tt$options$outcome
+            if (isTRUE(fit$tt$options$neg.out)) {
+                y <- paste0("~", y)
+            }
+        }
+        x <- paste(unlist(x), collapse = " + ")
     }
     
     
@@ -68,18 +105,19 @@
         
         if (length(x) == 1) {
             
-            x <- unlist(strsplit(x, split = "->|=>"))
-                
-            if (length(x) == 1) {
-                x <- unlist(strsplit(x, split = "<-|<="))
-                
-                if (length(x) > 1) {
-                    relation <- "necessity"
-                    y <- admisc::trimstr(x[2])
-                    x <- admisc::trimstr(x[1])
+            arrow <- regmatches(x, regexpr("->|=>|<-|<=", x))
+            if (length(arrow) > 0) {
+                arrow.relation <- ifelse(
+                    is.element(arrow, c("->", "=>")), "sufficiency", "necessity"
+                )
+                if (explicit.relation && relation != arrow.relation) {
+                    admisc::stopError(
+                        "The arrow and the argument <relation> specify different relations.",
+                        ... = ...
+                    )
                 }
-            }
-            else {
+                relation <- arrow.relation
+                x <- unlist(strsplit(x, split = arrow, fixed = TRUE))
                 y <- admisc::trimstr(x[2])
                 x <- admisc::trimstr(x[1])
             }
@@ -89,7 +127,7 @@
                     "The outcome's name is missing.", ... = ...
                 )
             }
-            else if (!is.character(y)) {
+            else if (!is.character(y) && !is.numeric(y)) {
                 # x and y need not necessarily be data columns,
                 # they might be individual objects as well
                 admisc::stopError(
@@ -122,21 +160,19 @@
         # yname <- gsub("-", minus, as.character(parse(text = y)))
         
         xname <- as.character(parse(text = x))
-        yname <- as.character(parse(text = y))
-        
-        x <- gsub(minus, "-", gsub("[[:space:]]", "", x))
-        y <- gsub(minus, "-", gsub("[[:space:]]", "", y))
-        
-        negated <- logical(2)
-        negated[1] <- identical(unname(substring(x, 1, 2)), "1-")
-        negated[2] <- identical(unname(substring(y, 1, 2)), "1-")
-        
-        if (any(checks <- grepl("1-", c(x, y)) & !negated)) {
+        yname <- "Y"
+        expressions <- x
+        if (is.character(y)) {
+            yname <- as.character(parse(text = y))
+            expressions <- c(x, y)
+        }
+        expressions <- gsub(minus, "-", gsub("[[:space:]]", "", expressions))
+        if (any(checks <- grepl("1-", expressions) & !startsWith(expressions, "1-"))) {
             admisc::stopError(
                 paste0(
                     "Incorrect expression in \"",
                     paste(
-                        c(x, y)[checks],
+                        expressions[checks],
                         collapse = "\" and \""
                     ),
                     "\"."
@@ -145,10 +181,10 @@
             )
         }
         
-        x <- admisc::compute(x, data = data)
-        y <- admisc::compute(y, data = data)
-        
-        negated <- logical(2)
+        x <- admisc::compute(expressions[1], data = data)
+        if (length(expressions) == 2) {
+            y <- admisc::compute(expressions[2], data = data)
+        }
         
     }
     else if (is.data.frame(x) | is.matrix(x)) {
@@ -503,8 +539,12 @@
             # zone 4
             if (any(selection <- x < 0.5 & y < 0.5)) {
                 if (is.null(clabels) & model) {
-                    # data surely is present because it is a model
-                    caselabels[selection] <- rownames(data)[selection]
+                    if (missing(data)) {
+                        caselabels[selection] <- which(selection)
+                    }
+                    else {
+                        caselabels[selection] <- rownames(data)[selection]
+                    }
                 }
                 cexpoints[selection] <- 0.875 * cexpoints[selection]
                 pch[selection] <- 24
@@ -517,8 +557,12 @@
             # zone 5
             if (any(selection <- x < 0.5 & y >= 0.5)) {
                 if (is.null(clabels) & model) {
-                    # data surely is present because it is a model
-                    caselabels[selection] <- rownames(data)[selection]
+                    if (missing(data)) {
+                        caselabels[selection] <- which(selection)
+                    }
+                    else {
+                        caselabels[selection] <- rownames(data)[selection]
+                    }
                 }
                 pch[selection] <- 22
                 
@@ -540,7 +584,8 @@
         y <- jitter(y, jitfactor, jitamount)
     }
     
-    toplot <- list(x = x, y = y)
+    coordinates <- list(x = x, y = y)
+    toplot <- coordinates
     
     xlabel <- paste0(ifelse(negated[1], "~", ""), xname)
     ylabel <- paste0(ifelse(negated[2], "~", ""), yname)
@@ -620,21 +665,12 @@
     
     suppressWarnings(do.call("points", c(plotpoints, dots)))
 
-    # return(list(setms = xcopy, outcome = ycopy, relation = relation))
-    # do.call("pof", aa)
-    # return(pof(setms = xcopy, outcome = ycopy, relation = relation))
-    inclcov <- round(
-        pof(
-            setms = xcopy,
-            outcome = ycopy,
-            relation = relation
-        )$incl.cov[1, 1:3],
-        3
-    )
-    
-    inclcov[is.na(inclcov)] <- 0
-    inclcov <- sprintf("%.3f", inclcov)
-    # inclcov[grepl("NaN", inclcov)] <- "---"
+    inclcov <- as.numeric(pof(
+        setms = xcopy,
+        outcome = ycopy,
+        relation = relation
+    )$incl.cov[1, 1:3])
+    inclcov <- ifelse(is.na(inclcov), "NA", sprintf("%.3f", round(inclcov, 3)))
     
     mtext(
         paste(
@@ -664,4 +700,6 @@
             cex = cexlabels * cexl
         )
     }
+
+    return(invisible(coordinates))
 }

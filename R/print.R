@@ -1758,7 +1758,10 @@
     if (show.cases) {
         if (x$options$dcc) {
             x$tt$cases <- ""
-            x$tt[names(x$DCC), "cases"] <- x$DCC
+            rows <- intersect(rownames(x$tt), names(x$DCC))
+            if (length(rows) > 0) {
+                x$tt[rows, "cases"] <- x$DCC[rows]
+            }
             colnames(x$tt)[colnames(x$tt) == "cases"] <- "DCC"
         }
     }

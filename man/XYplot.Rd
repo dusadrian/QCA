@@ -18,20 +18,22 @@ XYplot(x, y, data, relation = "sufficiency", mguides = TRUE,
   \item{x}{Character, the name of the column from the \bold{\code{data}} for the X axis,
         or the coordinates of points in the plot (either a matrix/dataframe with at least
         two columns, or a vector of numerical values for the X axis), or a valid SOP
-        expression.}
+        expression, a selected solution from \code{minimize()}, or a
+        minimization object with a single solution.}
   \item{y}{Character, the name of the column from the \bold{\code{data}} for the Y axis,
         or the Y coordinates of points in the plot, optional if \bold{\code{x}}
         is a matrix/dataframe.}
-  \item{data}{A calibrated dataset, only if \bold{\code{x}} and \bold{\code{y}} are names.}
+  \item{data}{A calibrated dataset for column names or expressions.}
   \item{relation}{The set relation to Y, either \bold{\code{"sufficiency"}} (default) or
-        \bold{\code{"necessity"}}.}
+        \bold{\code{"necessity"}}. Abbreviations such as \code{"suf"} and
+        \code{"nec"} are also accepted.}
   \item{mguides}{Logical, print the middle guides.}
   \item{jitter}{Logical, jitter the points.}
   \item{clabels}{A vector of case labels with the same length as \bold{\code{x}} and
         \bold{\code{y}}, or a logical vector of the same length as the number of rows
         in the \code{data} (if provided).}
-  \item{enhance}{Logical, if \bold{\code{TRUE}} print the points using different characters for each
-        of the five significant regions for process tracing.}
+  \item{enhance}{Logical, for sufficiency use different point symbols for
+        the five regions used in case selection for process tracing.}
   \item{model}{Logical, for an enhanced plot specify if the SOP expression in argument
        \bold{\code{x}} is a solution model.}
   \item{...}{Other graphical parameters from \bold{\code{?par}}}
@@ -57,10 +59,12 @@ generated.
 
 The XY plot will also provide inclusion and coverage scores for a sufficiency
 (along with \bold{\code{PRI}}) or a necessity relation (along with \bold{\code{RoN}}).
+Undefined scores are displayed as \code{NA}.
 
-The argument \bold{\code{x}} can also be a SOP - sum of products expression, in which
-case the relation is determined by the usual forward arrow \bold{\code{"=>"}} for
-sufficiency and backward arrow \bold{\code{"<="}} for necessity.
+An expression supplied to \bold{\code{x}} may contain an arrow, for example
+\code{"X -> Y"} or \code{"X => Y"} for sufficiency and \code{"X <- Y"} or
+\code{"X <= Y"} for necessity. If \code{relation} is also supplied, it
+must agree with the arrow.
 
 The argument \bold{\code{...}} is used to pass arguments to the various graphical
 parameters from \code{?par}, and also to the settings from \code{?jitter}.
@@ -84,13 +88,16 @@ who augmented the classical XY plot with process tracing.
 
 The default enhanced XY plot has even more settings when the input SOP expression is
 a minimization model (different colors, different regions where to place the labels etc.),
-available by activating the argument \bold{\code{model}}. The model is automatically
-detected if the input for \bold{\code{x}} is a minimization object.
+available by activating the argument \bold{\code{model}}. This is automatic if
+\bold{\code{x}} is a minimization object with a single solution or a
+selected solution such as \code{fit$solution[[1]]}. For these inputs, the fit
+supplies the original dataset and outcome when \code{data} or \code{y} is omitted.
 
 }
 
 \value{
-A list of x and y values, especially useful when the points are jittered. 
+Invisibly, a list with components \code{x} and \code{y} giving the plotted
+coordinates, including any jitter.
 }
 
 \author{

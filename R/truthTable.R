@@ -340,6 +340,7 @@
     })
 
     casesexcl <- cases[obremove]
+    DCCexcl <- DCC[obremove]
 
     removed <- tt[obremove, , drop = FALSE]
     removed$OUT <- 1 * (
@@ -638,6 +639,7 @@
         x$removed <- structure(
             list(
                 tt = removed,
+                DCC = DCCexcl,
                 categories = categories,
                 multivalue = multivalue,
                 options = list(
