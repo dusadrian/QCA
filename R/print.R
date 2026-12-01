@@ -1924,6 +1924,73 @@
 }
 
 
+`print.QCA_cases` <- function(x, n = 6, ..., row.names = FALSE, max = .Machine$integer.max) {
+    if (
+        !is.numeric(n) || length(n) != 1 || is.na(n) ||
+        n < 0 || n != floor(n)
+    ) {
+        admisc::stopError("Supply a non-negative whole number or Inf for <n>.")
+    }
+
+    parts <- attr(x, "expression", exact = TRUE)
+    relation <- attr(x, "relation", exact = TRUE)
+    if (length(parts) == 2 && length(relation) == 1) {
+        arrow <- ifelse(relation == "necessity", " <- ", " -> ")
+        cat(paste(parts, collapse = arrow), "\n", sep = "")
+    }
+
+    if (all(is.element(c("category", "consistency"), names(x)))) {
+        counts <- table(factor(x$consistency, levels = c(
+            "consistent", "deviant in kind", "deviant in degree", "crossover"
+        )))
+        cat(sprintf(
+            "Consistency: %d normal, %d deviant, %d unclassified\n",
+            counts[1], sum(counts[2:4]), sum(is.na(x$category))
+        ))
+        cat(sprintf(
+            "Deviant cases: %d in kind, %d in degree, %d at the crossover\n",
+            counts[2], counts[3], counts[4]
+        ))
+        if (identical(relation, "necessity") && is.element("quadrant", names(x))) {
+            cat(sprintf("Lower-right quadrant: %d\n", sum(x$quadrant == "lower-right", na.rm = TRUE)))
+        }
+        if (identical(relation, "sufficiency") && is.element("coverage", names(x))) {
+            if (isTRUE(attr(x, "solution", exact = TRUE))) {
+                label <- "deviant coverage"
+            }
+            else {
+                label <- "poorly covered"
+            }
+            count <- sum(x$coverage == label, na.rm = TRUE)
+            cat(sprintf("Upper-left quadrant (%s cases): %d\n", label, count))
+        }
+    }
+
+    shown <- min(n, nrow(x))
+    cat(sprintf("Showing %d of %d cases\n", shown, nrow(x)))
+    if (shown > 0) {
+        preview <- x[seq_len(shown), , drop = FALSE]
+        fields <- c(
+            "case", "category", "consistency", "crossover", "set", "outcome",
+            "deficit", "coverage", "uncovered"
+        )
+        if (all(is.element(fields, names(x)))) {
+            normal <- which(preview$category == "normal")
+            preview$consistency[normal] <- "normal"
+            preview$consistency[which(preview$consistency == "crossover")] <- "deviant at crossover"
+            preview$consistency[intersect(normal, which(preview$crossover))] <- "normal at crossover"
+            if (!is.element("quadrant", names(preview))) {
+                preview$quadrant <- caseQuadrant(preview$set, preview$outcome)
+            }
+            columns <- c("case", "set", "outcome", "consistency", "deficit", "quadrant")
+            preview <- preview[columns]
+        }
+        print.data.frame(preview, ..., row.names = row.names, max = max)
+    }
+    return(invisible(x))
+}
+
+
 #`print.QCA_pims` <-
 #function(x, ...) {
     #line.length <- floor(getOption("width")*0.95)
