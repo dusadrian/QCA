@@ -1,5 +1,5 @@
 Package: QCA
-Version: 3.26.5
+Version: 3.26.6
 SystemRequirements: POSIX threads (optional)
 Title: Qualitative Comparative Analysis
 Authors@R: c(

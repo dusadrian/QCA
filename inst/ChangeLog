@@ -1,28 +1,33 @@
 Version 3.27
-    o Crisp calibration now keeps values exactly at a threshold in the lower
-      group, matching indirect calibration and admisc::recode()
-    o Faster truth table construction by reusing the translated outcome
-    o Faster retention() calculations by counting cases within each configuration
-    o Improved SAT solver and independent verifier
-    o Fixed truth table contradictions with a frequency cutoff, exclusions with
-      binomial tests, case attribution near 0.5, and large configuration numbers
-    o Fixed pof() for negated outcomes supplied in a variable and very small
-      inclusion scores, and pofind() for multi-value outcomes in square brackets
-    o Corrected case-deletion retention probabilities, row dominance on small
+    o Fixed: crisp calibration keeps values exactly at a threshold in the
+      lower group, matching indirect calibration and admisc::recode()
+    o Improved: faster truth table construction by reusing the translated
+      outcome
+    o Improved: faster retention() calculations by counting cases within
+      each configuration
+    o Improved: SAT solver and independent verifier
+    o Fixed: truth table contradictions with a frequency cutoff, exclusions
+      with binomial tests, case attribution near 0.5, and large configuration
+      numbers
+    o Fixed: pof() for negated outcomes supplied in a variable and very small
+      inclusion scores, and pofind() for multi-value outcomes in square
+      brackets
+    o Fixed: case-deletion retention probabilities, row dominance on small
       charts, and integer overflow in complexity()
+    o New: function caseDiagnostics() for both necessity and sufficiency
 
 Version 3.26
-    o Faster minimization and prime implicant chart solving. QCA can now
-      verify the smallest solution size earlier in more analyses, including
-      multi-value QCA, using a novel certification system
-    o A positive pi.depth limits the number of conditions in each prime
-      implicant, even when a PI consistency threshold (pi.cons) is set.
-    o findmin() now defaults to type = "hybrid". Use type = "ilp" to send
+    o Improved: faster minimization and prime implicant chart solving. QCA
+      can verify the smallest solution size earlier in more analyses,
+      including multi-value QCA, using a new certification system
+    o Fixed: a positive pi.depth limits the number of conditions in each
+      prime implicant even when a PI consistency threshold (pi.cons) is set
+    o New: findmin() defaults to type = "hybrid". Use type = "ilp" to send
       the chart directly to an integer linear programming solver (Gurobi
-      if available, or the embedded lp_solve), while "exact" is deprecated
+      if available, or the embedded lp_solve). The type "exact" is deprecated
     o Fixed: bug excluding existing positive observed configurations
       (thanks to Philipp Sekol for the report)
-    o Fixed missing prime implicants in some analyses with many conditions
+    o Fixed: missing prime implicants in some analyses with many conditions
       and a crash in findmin() on Windows (thanks to Yuki Toyoda for the
       Windows report)
     o Fixed: identical models in the intermediate solution are collapsed to
