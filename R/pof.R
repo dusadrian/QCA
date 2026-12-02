@@ -1,6 +1,6 @@
 `pof` <- function(
     setms = NULL, outcome = NULL, data = NULL, relation = "necessity",
-    use.labels = FALSE, inf.test = "", incl.cut = c(0.75, 0.5), add = NULL, ...
+    use.labels = FALSE, inf.test = "", incl.cut = c(0.75, 0.5), add = NULL, ..., by = NULL
 ) {
 
     # Objective: detect if an input (setms or outcome) was negated using 1 -
@@ -47,11 +47,17 @@
     }
 
     if (is.null(setms) & !is.null(data)) {
+        if (is.null(by)) {
+            return(pofind(data = data, outcome = outcome, relation = relation,
+                use.labels = use.labels, ... = ...))
+        }
         return(pofind(
             data = data,
             outcome = outcome,
             relation = relation,
             use.labels = use.labels,
+            by = by,
+            inf.test = inf.test, incl.cut = incl.cut, add = add,
             ... = ...
         ))
     }
@@ -124,6 +130,28 @@
         }
     }
 
+    if (!is.null(by) && !is.null(data)) {
+        groups <- pof_groups(by, data, nrow(data))
+    }
+
+    # getInfo() can interpret a missing crisp value as a temporal category.
+    # Translate the observed levels first and keep the original missing positions.
+    missing.values <- NULL
+    if (!is.null(data) && anyNA(data)) {
+        data <- as.data.frame(data)
+        missing.values <- is.na(data)
+        for (column in which(colSums(missing.values) > 0)) {
+            missing.rows <- missing.values[, column]
+            if (!all(missing.rows)) {
+                data[[column]][missing.rows] <- data[[column]][which(!missing.rows)[1]]
+            }
+            else if (is.numeric(data[[column]])) {
+                data[[column]][] <- 0
+            }
+        }
+    }
+    source.columns <- character()
+
     odata <- data
     infodata <- NULL
     categories <- list()
@@ -183,6 +211,7 @@
         }
 
         conditions <- colnames(toverify$condmtrx)
+        source.columns <- conditions
         if (identical(toverify$outmtrx, NA)) {
 
             if (missing(outcome)) {
@@ -226,6 +255,7 @@
             # here, the outcome was already verified by function extract()
             # that is part of the data
             outcomename <- colnames(toverify$outmtrx)
+            source.columns <- union(source.columns, outcomename)
 
             temp <- subset(
                 data,
@@ -334,6 +364,7 @@
                 )
             }
 
+            source.columns <- union(source.columns, outcomename)
             verify.qca(
                 data[, which(colnames(data) == outcomename), drop = FALSE]
             )
@@ -384,7 +415,9 @@
         # if (identical(outcomename, "")) {
         # outcomename <- "Y"
 
-        verify.qca(outcome)
+        if (!is.numeric(outcome) || !all(is.na(outcome))) {
+            verify.qca(outcome)
+        }
 
         # if (!inherits(tc <- tryCatch(getName(funargs$outcome), error = function(e) e), "error")) {
         #     outcomename <- tc
@@ -432,7 +465,11 @@
             }
         }
 
-        verify.qca(setms)
+        # A numeric column with no observed memberships supplies no evidence.
+        unknown <- vapply(setms, function(x) is.numeric(x) && all(is.na(x)), logical(1))
+        if (!all(unknown)) {
+            verify.qca(setms[, !unknown, drop = FALSE])
+        }
 
         colnames(setms) <- gsub("[[:space:]]", "", colnames(setms))
 
@@ -486,6 +523,9 @@
         )
     }
 
+    if (!is.null(by) && length(outcome) != nrow(setms)) {
+        admisc::stopError("Set and outcome memberships must refer to the same observations.")
+    }
     memberships <- cbind(setms, outcome)
     if (any(memberships < 0 | memberships > 1, na.rm = TRUE)) {
         admisc::stopError(
@@ -495,6 +535,24 @@
     }
 
     notmiss <- stats::complete.cases(memberships)
+    if (!is.null(missing.values)) {
+        if (length(source.columns)) {
+            notmiss <- notmiss & rowSums(missing.values[, source.columns, drop = FALSE]) == 0
+        }
+        data[missing.values] <- NA
+    }
+
+    if (!is.null(by)) {
+        if (is.null(odata)) {
+            groups <- pof_groups(by, NULL, nrow(memberships))
+        }
+        group.names <- unique(groups)
+        if (length(groups) != nrow(memberships)) {
+            admisc::stopError("Supply one group identifier per observation.")
+        }
+        group.rows <- split(seq_len(sum(notmiss)),
+            factor(match(groups[notmiss], group.names), levels = seq_along(group.names)))
+    }
 
     outcome <- outcome[notmiss]
     setms <- setms[notmiss, , drop = FALSE]
@@ -504,65 +562,27 @@
     }
 
     result.list <- list()
-    # return(list(as.matrix(cbind(setms, fuzzyor(setms))), outcome, nec(relation)))
-    incl.cov <- .Call(
-        "C_pof",
-        as.matrix(cbind(setms, fuzzyor(setms))),
-        outcome,
-        nec(relation),
-        PACKAGE = "QCA"
-    )
-
-    incl.cov[incl.cov < 0 & incl.cov > -.Machine$double.eps^0.5] <- 0
-    incl.cov <- as.data.frame(incl.cov)
-
-
-    if (nec(relation)) {
-        colnames(incl.cov) <- c("inclN", "RoN", "covN", "covU")
-    }
-    else {
-        colnames(incl.cov) <- c("inclS", "PRI", "covS", "covU")
-    }
+    x <- as.matrix(cbind(setms, fuzzyor(setms)))
 
     if (is.character(inf.test) & length(inf.test) == 1) {
         inf.test <- admisc::splitstr(inf.test)
     }
 
     if (!identical(inf.test, "")) {
-        if (missing(data)) {
-            data <- cbind(setms, outcome)
-            colnames(data) <- c(conditions, outcomename)
+        if (!is.null(by)) {
+            verify.inf.test(inf.test, cbind(setms, outcome))
         }
-        verify.inf.test(inf.test, data)
-    }
-
-    if (identical(inf.test[1], "binom")) {
-        incl.cov <- pof_binom_test(incl.cov, setms, outcome, relation, inf.test, ic1, ic0)
-    }
-
-    result.list$incl.cov <- incl.cov
-
-    if (nec(relation)) {
-        result.list$incl.cov <- result.list$incl.cov[, -4]
-    }
-    else {
-        result.list$incl.cov[nrow(incl.cov), 4] <- NA
-    }
-
-    colnms <- colnames(setms)
-
-    if (addexpression) {
-        colnms <- c(colnms, "expression")
-    }
-    else {
-        result.list$incl.cov <- result.list$incl.cov[-nrow(incl.cov), , drop = FALSE]
-        if (nrow(result.list$incl.cov) == 1 & suf(relation)) {
-            result.list$incl.cov[1, 4] <- NA
+        else {
+            if (missing(data)) {
+                data <- cbind(setms, outcome)
+                colnames(data) <- c(conditions, outcomename)
+            }
+            verify.inf.test(inf.test, data)
         }
     }
 
-    rownames(result.list$incl.cov) <- colnms
-
+    incl.cov <- pof_measures(x, outcome, relation, inf.test, ic1, ic0)
+    result.list$incl.cov <- pof_term_rows(incl.cov, setms, relation, addexpression)
 
     if (is.element("show.cases", names(dots))) {
         if (dots$show.cases) {
@@ -621,8 +641,95 @@
         ),
         dots)
 
+    if (!is.null(by)) {
+        grouped <- vector("list", length(group.rows))
+        for (i in seq_along(group.rows)) {
+            rows <- group.rows[[i]]
+            gx <- x[rows, , drop = FALSE]
+            gy <- outcome[rows]
+            terms <- setms[rows, , drop = FALSE]
+            fit <- pof_measures(gx, gy, relation, inf.test, ic1, ic0)
+            fit <- pof_term_rows(fit, terms, relation, addexpression)
+            if (!is.null(add)) {
+                if (length(rows)) {
+                    fit <- pof_add_functions(fit, add, funargs$add, terms, gy, ...)$incl.cov
+                }
+                else {
+                    fit[substr(names(add), 1, 5)] <- NA_real_
+                }
+            }
+            support <- gx[, seq_len(nrow(fit)), drop = FALSE]
+            grouped[[i]] <- data.frame(
+                group = group.names[i], term = rownames(fit), n = length(rows),
+                inX = unname(colSums(support > 0.5)), sumX = unname(colSums(support)),
+                sumY = sum(gy), fit, row.names = NULL, check.names = FALSE
+            )
+        }
+        result.list$grouped <- do.call(rbind, grouped)
+        empty <- result.list$grouped$sumX == 0 | result.list$grouped$sumY == 0
+        if (any(empty)) {
+            warning(paste0(
+                "Zero membership total in group(s): ",
+                paste(unique(result.list$grouped$group[empty]), collapse = ", "),
+                ". Fit ratios with a zero denominator are undefined."
+            ), call. = FALSE)
+        }
+    }
+
     return(structure(result.list, class = "QCA_pof"))
 
+}
+
+`pof_groups` <- function(by, data, n) {
+    if (!is.null(data) && is.character(by) && length(by) == 1L) {
+        if (!is.element(by, colnames(data))) {
+            admisc::stopError("Unknown grouping column: ", by)
+        }
+        by <- as.data.frame(data)[[by]]
+    }
+    if (!is.atomic(by) || !is.null(dim(by)) || length(by) != n || !n) {
+        admisc::stopError("Supply one group identifier per observation.")
+    }
+    if (anyNA(by)) {
+        admisc::stopError("Missing group identifiers are not allowed.")
+    }
+    return(by)
+}
+
+`pof_measures` <- function(x, outcome, relation, inf.test, ic1, ic0) {
+    incl.cov <- .Call("C_pof", x, outcome, nec(relation), PACKAGE = "QCA")
+    incl.cov[incl.cov < 0 & incl.cov > -.Machine$double.eps^0.5] <- 0
+    incl.cov <- as.data.frame(incl.cov)
+    if (nec(relation)) {
+        colnames(incl.cov) <- c("inclN", "RoN", "covN", "covU")
+    }
+    else {
+        colnames(incl.cov) <- c("inclS", "PRI", "covS", "covU")
+    }
+    if (identical(inf.test[1], "binom")) {
+        incl.cov <- pof_binom_test(incl.cov, x, outcome, relation, inf.test, ic1, ic0)
+    }
+    return(incl.cov)
+}
+
+`pof_term_rows` <- function(fit, setms, relation, addexpression) {
+    if (nec(relation)) {
+        fit$covU <- NULL
+    }
+    else {
+        fit$covU[nrow(fit)] <- NA_real_
+        if (ncol(setms) == 1) {
+            fit$covU[1] <- NA_real_
+        }
+    }
+    if (addexpression) {
+        rownames(fit) <- c(colnames(setms), "expression")
+    }
+    else {
+        fit <- fit[seq_len(ncol(setms)), , drop = FALSE]
+        rownames(fit) <- colnames(setms)
+    }
+    return(fit)
 }
 
 `pof_extract` <- function(x, snames = "", data = NULL, ...) {
@@ -714,7 +821,7 @@
     )
 }
 
-`pof_binom_test` <- function(incl.cov, setms, outcome, relation, inf.test, ic1, ic0) {
+`pof_binom_test` <- function(incl.cov, x, outcome, relation, inf.test, ic1, ic0) {
     if (length(inf.test) > 1) {
         alpha <- as.numeric(inf.test[2]) # already checked if a number between 0 and 1
     }
@@ -723,17 +830,17 @@
     }
 
     if (nec(relation)) {
-        nofcases <- rep(sum(outcome), ncol(setms) + 1)
+        nofcases <- rep(sum(outcome), ncol(x))
     }
     else {
-        nofcases <- c(colSums(setms), sum(fuzzyor(setms)))
+        nofcases <- colSums(x)
     }
 
     success <- as.vector(round(nofcases * incl.cov[, which(grepl("incl", colnames(incl.cov)))[1]]))
 
-    incl.cov$pval0 <- incl.cov$pval1 <- 0
+    incl.cov$pval0 <- incl.cov$pval1 <- NA_real_
 
-    for (i in seq(length(success))) {
+    for (i in which(nofcases > 0)) {
         incl.cov[i, "pval1"] <- binom.test(success[i], nofcases[i], p = ic1, alternative = "greater")$p.value
         incl.cov[i, "pval0"] <- binom.test(success[i], nofcases[i], p = ic0, alternative = "greater")$p.value
     }
@@ -838,10 +945,7 @@
             add[[i]],
             outcome
         )
-        if (ncol(setms) == 1) {
-            coltoadd <- coltoadd[1]
-        }
-        toadd[, i] <- coltoadd
+        toadd[, i] <- coltoadd[seq_len(nrow(incl.cov))]
     }
 
     return(list(incl.cov = cbind(incl.cov, toadd), add = add))

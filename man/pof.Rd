@@ -13,10 +13,10 @@ of the \bold{\code{pof()}} function, to calculate parameters of fit for single c
 
 \usage{
 pof(setms = NULL, outcome = NULL, data = NULL, relation = "necessity",
-    use.labels = FALSE, inf.test = "", incl.cut = c(0.75, 0.5), add = NULL, ...)
+    use.labels = FALSE, inf.test = "", incl.cut = c(0.75, 0.5), add = NULL, ..., by = NULL)
     
 pofind(data = NULL, outcome = "", conditions = "", relation = "necessity",
-    use.labels = FALSE, ...)
+    use.labels = FALSE, ..., by = NULL)
 }
 
 \arguments{
@@ -38,6 +38,9 @@ pofind(data = NULL, outcome = "", conditions = "", relation = "necessity",
         output, or a vector of length 2, the second for the absence of the output. Used
         only in conjunction with the argument \bold{\code{inf.test}}}
   \item{add}{A function, or a list containing functions, to add more parameters of fit.}
+  \item{by}{Optional grouping column name in \code{data}, or a vector giving one
+        group identifier per input row. Use a named argument, for example
+        \code{by = "YEAR"}. Group identifiers must be observed for all rows.}
   \item{...}{Other arguments to be passed to the main function.}
 }
 
@@ -124,6 +127,22 @@ The logical argument \bold{\code{neg.out}} is deprecated, but backwards compatib
 cancel each other out, either one (or even both) signaling if the \bold{\code{outcome}}
 should be negated.
 
+With \code{by}, the same calibrated memberships are used in each group.
+The printed table has one row per group and term, including the union when
+the original expression has several terms. Groups occur in input order.
+The column \code{n} counts observations with complete memberships for the
+analysis. \code{inX} counts those with term membership strictly above 0.5.
+All complete observations contribute to fit, including scores at or below 0.5.
+\code{sumX} and \code{sumY} give total term and outcome membership.
+For sufficiency these are the inclusion and coverage denominators, respectively.
+For necessity the two denominators are reversed.
+A zero total gives a warning and the undefined ratios print as dashes.
+A group with no complete observations still appears, with \code{n = 0}.
+
+The numeric group results are in \code{$grouped}, and \code{$incl.cov} retains
+the ordinary pooled result. Grouping does not recalibrate either set. To compare
+a different calibration, supply its membership column in a separate call.
+
 The arguments from function \bold{\code{pofind()}} are passed to the main function
 \bold{\code{pof()}} to calculate parameters of fit.
 
@@ -145,6 +164,13 @@ A Guide to Qualitative Comparative Analysis}. Cambridge: Cambridge University Pr
 \seealso{\code{\link{minimize}}, \code{\link{superSubset}}}
 
 \examples{
+services <- data.frame(
+    YEAR = c(2021, 2021, 2022, 2022),
+    X = c(0.8, 0.2, 0.9, 0.3),
+    Y = c(0.9, 0.3, 0.7, 0.2)
+)
+pof("X -> Y", data = services, by = "YEAR")
+
 \dontrun{
 # -----
 # Cebotari & Vink (2013) fuzzy data

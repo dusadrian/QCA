@@ -223,6 +223,20 @@
 }
 
 `print.QCA_pof` <- function(x, ...) {
+    if (!is.null(x$grouped)) {
+        tab <- x$grouped
+        if (x$options$use.labels && length(x$categories)) {
+            tab$term <- replaceCategories(tab$term, categories = x$categories)
+        }
+        for (j in seq.int(7L, ncol(tab))) {
+            values <- tab[[j]]
+            tab[[j]] <- formatC(values, format = "f", digits = 3)
+            tab[[j]][is.na(values)] <- "-"
+        }
+        print(tab, row.names = FALSE)
+        return(invisible(x))
+    }
+
 
     if (is.element("modelfit", names(x))) {
         cat("\n")

@@ -1,4 +1,6 @@
 Version 3.27
+    o New: pof() can report fit by group, with case counts and membership
+      totals for each term
     o Fixed: crisp calibration keeps values exactly at a threshold in the
       lower group, matching indirect calibration and admisc::recode()
     o Improved: faster truth table construction by reusing the translated
