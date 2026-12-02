@@ -44,8 +44,8 @@ to categorical data.
     \tabular{ll}{
     Package: \tab QCA\cr
     Type:    \tab Package\cr
-    Version: \tab 3.26.6\cr
-    Date:    \tab 2026-12-01\cr
+    Version: \tab 3.26.7\cr
+    Date:    \tab 2026-12-02\cr
     License: \tab GPL (>= 3)\cr
     }
 }
