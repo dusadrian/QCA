@@ -1,14 +1,74 @@
-`caseDiagnostics` <- function(expression, data, solution = FALSE, model = NULL, branch = NULL) {
-
+`caseDiagnostics` <- function(
+    expression, data, solution = FALSE, model = NULL, branch = NULL,
+    after = NULL
+) {
     if (missing(expression)) {
-        admisc::stopError("Supply a relation or a minimization result.")
+        admisc::stopError("Supply a relation, a minimization result, or two case-diagnostics results.")
     }
 
     expression <- admisc::recreate(substitute(expression), envir = parent.frame())
+    if (!missing(after)) {
+        after <- admisc::recreate(substitute(after), envir = parent.frame())
+    }
+
+    if (inherits(expression, "QCA_cases")) {
+        if (!is.null(after)) {
+            if (!missing(data)) {
+                admisc::stopError("Supply the second case-diagnostics result only once.")
+            }
+            data <- after
+        }
+        if (missing(data) || !inherits(data, "QCA_cases")) {
+            admisc::stopError("Supply a second case-diagnostics result for comparison.")
+        }
+        if (!missing(solution) || !is.null(model) || !is.null(branch)) {
+            admisc::stopError("Choose data and settings when creating each result.")
+        }
+        return(compareCaseDiagnostics(expression, data))
+    }
+
+    default.solution <- missing(solution)
+    if (default.solution) {
+        solution <- inherits(expression, "QCA_min")
+    }
+    before <- diagnoseCaseRelation(expression, data, solution, model, branch)
+    if (is.null(after)) {
+        return(before)
+    }
+    if (inherits(after, "QCA_cases")) {
+        return(compareCaseDiagnostics(before, after))
+    }
+
+    if (default.solution) {
+        solution <- inherits(after, "QCA_min")
+    }
+    if (inherits(after, "QCA_min")) {
+        revised <- diagnoseCaseRelation(after, solution = solution, model = model, branch = branch)
+    }
+    else {
+        if (is.data.frame(after) || is.matrix(after)) {
+            data <- after
+            after <- expression
+        }
+        else if (is.list(after)) {
+            if (length(after) != 2L || !setequal(names(after), c("expression", "data"))) {
+                admisc::stopError("Supply list elements named <expression> and <data>.")
+            }
+            data <- after$data
+            after <- after$expression
+        }
+
+        revised <- diagnoseCaseRelation(after, data, solution, model, branch)
+    }
+    return(compareCaseDiagnostics(before, revised))
+}
+
+
+`diagnoseCaseRelation` <- function(expression, data, solution, model, branch) {
     fitted <- inherits(expression, "QCA_min")
 
     if (fitted) {
-        if (!missing(data) || (!missing(solution) && !isTRUE(solution))) {
+        if (!missing(data) || !isTRUE(solution)) {
             admisc::stopError("A fitted solution uses its saved data and is assessed as a whole solution.")
         }
 
@@ -204,5 +264,60 @@
     }
 
     class(result) <- c("QCA_cases", "data.frame")
+    return(result)
+}
+
+
+`compareCaseDiagnostics` <- function(before, after) {
+    scores <- c("set", "outcome", "deficit", "uncovered")
+    labels <- c("category", "consistency", "coverage", "crossover", "quadrant")
+    inputs <- list(before = before, after = after)
+
+    for (side in names(inputs)) {
+        d <- inputs[[side]]
+        # Earlier diagnostics stored the memberships but omitted the quadrant.
+        required <- c("case", scores, setdiff(labels, "quadrant"))
+        if (!all(is.element(required, names(d)))) {
+            admisc::stopError(paste("Missing diagnostic columns in the", side, "result."))
+        }
+
+        ids <- as.character(d$case)
+        if (anyNA(ids) || any(!nzchar(trimws(ids))) || anyDuplicated(ids)) {
+            admisc::stopError(paste("Case IDs must be unique and nonempty in the", side, "result."))
+        }
+        if (!is.element("quadrant", names(d))) {
+            inputs[[side]]$quadrant <- caseQuadrant(d$set, d$outcome)
+        }
+    }
+
+    before <- inputs$before
+    after <- inputs$after
+    ids <- union(as.character(before$case), as.character(after$case))
+    i <- match(ids, before$case)
+    j <- match(ids, after$case)
+    presence <- rep("both", length(ids))
+    presence[is.na(j)] <- "before only"
+    presence[is.na(i)] <- "after only"
+
+    result <- data.frame(case = ids, presence = presence, stringsAsFactors = FALSE)
+    for (field in c(scores, labels)) {
+        first <- before[[field]][i]
+        second <- after[[field]][j]
+        result[[paste0(field, ".before")]] <- first
+        result[[paste0(field, ".after")]] <- second
+        if (is.element(field, scores)) {
+            result[[paste0(field, ".change")]] <- second - first
+        }
+        else {
+            result[[paste0(field, ".changed")]] <- second != first
+        }
+    }
+
+    metadata <- c("expression", "relation", "solution", "model", "branch")
+    for (side in names(inputs)) {
+        info <- attributes(inputs[[side]])
+        attr(result, side) <- info[intersect(metadata, names(info))]
+    }
+    class(result) <- c("QCA_caseComparison", "data.frame")
     return(result)
 }

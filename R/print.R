@@ -1938,7 +1938,7 @@
 }
 
 
-`print.QCA_cases` <- function(x, n = 6, ..., row.names = FALSE, max = .Machine$integer.max) {
+`casePreviewSize` <- function(n, total) {
     if (
         !is.numeric(n) || length(n) != 1 || is.na(n) ||
         n < 0 || n != floor(n)
@@ -1946,6 +1946,12 @@
         admisc::stopError("Supply a non-negative whole number or Inf for <n>.")
     }
 
+    return(min(n, total))
+}
+
+
+`print.QCA_cases` <- function(x, n = 6, ..., row.names = FALSE, max = .Machine$integer.max) {
+    shown <- casePreviewSize(n, nrow(x))
     parts <- attr(x, "expression", exact = TRUE)
     relation <- attr(x, "relation", exact = TRUE)
     if (length(parts) == 2 && length(relation) == 1) {
@@ -1980,7 +1986,6 @@
         }
     }
 
-    shown <- min(n, nrow(x))
     cat(sprintf("Showing %d of %d cases\n", shown, nrow(x)))
     if (shown > 0) {
         preview <- x[seq_len(shown), , drop = FALSE]
@@ -1998,6 +2003,46 @@
             }
             columns <- c("case", "set", "outcome", "consistency", "deficit", "quadrant")
             preview <- preview[columns]
+        }
+        print.data.frame(preview, ..., row.names = row.names, max = max)
+    }
+    return(invisible(x))
+}
+
+
+`print.QCA_caseComparison` <- function(x, n = 6, ..., row.names = FALSE, max = .Machine$integer.max) {
+    shown <- casePreviewSize(n, nrow(x))
+    for (side in c("before", "after")) {
+        info <- attr(x, side, exact = TRUE)
+        if (length(info$expression) == 2 && length(info$relation) == 1) {
+            arrow <- ifelse(info$relation == "necessity", " <- ", " -> ")
+            label <- paste(info$expression, collapse = arrow)
+            if (length(info$model)) {
+                label <- paste(label, paste(c(info$branch, paste0("M", info$model)), collapse = "/"))
+            }
+            cat(side, ": ", label, "\n", sep = "")
+        }
+    }
+
+    if (is.element("presence", names(x))) {
+        counts <- table(factor(x$presence, levels = c("both", "before only", "after only")))
+        cat(sprintf("Cases: %d in both, %d before only, %d after only\n",
+            counts[1], counts[2], counts[3]))
+    }
+    cat(sprintf("Showing %d of %d cases (before -> after)\n", shown, nrow(x)))
+    if (shown > 0) {
+        preview <- utils::head(as.data.frame(x), shown)
+        fields <- c("set", "outcome", "consistency", "deficit")
+        columns <- c(paste0(fields, ".before"), paste0(fields, ".after"))
+        if (all(is.element(c("case", "presence", columns), names(preview)))) {
+            display <- preview[c("case", "presence")]
+            for (field in fields) {
+                first <- preview[[paste0(field, ".before")]]
+                second <- preview[[paste0(field, ".after")]]
+                display[[field]] <- paste(format(first, trim = TRUE),
+                    format(second, trim = TRUE), sep = " -> ")
+            }
+            preview <- display
         }
         print.data.frame(preview, ..., row.names = row.names, max = max)
     }

@@ -1,14 +1,18 @@
 \name{caseDiagnostics}
 \alias{caseDiagnostics}
 \alias{print.QCA_cases}
+\alias{print.QCA_caseComparison}
 \title{Examine case memberships in a set relation}
 \description{
-Reports case-level membership comparisons for a necessity or sufficiency relation.
+Examines cases in a necessity or sufficiency relation. Supply a second
+relation or revised data to compare the two analyses by case ID.
 }
 \usage{
-caseDiagnostics(expression, data, solution = FALSE, model = NULL, branch = NULL)
+caseDiagnostics(expression, data, solution = FALSE, model = NULL, branch = NULL,
+                after = NULL)
 
 \method{print}{QCA_cases}(x, n = 6, ..., row.names = FALSE, max = .Machine$integer.max)
+\method{print}{QCA_caseComparison}(x, n = 6, ..., row.names = FALSE, max = .Machine$integer.max)
 }
 \arguments{
   \item{x}{A result from \code{caseDiagnostics()}.}
@@ -16,7 +20,8 @@ caseDiagnostics(expression, data, solution = FALSE, model = NULL, branch = NULL)
         cases in their current order. Use zero for counts only or \code{Inf}
         for every case. Counts refer to all cases in \code{x}. The preview
         shows the two memberships, consistency, deficit, and the case's
-        quadrant on the XY plot.
+        quadrant on the XY plot. For a comparison it shows the values before
+        and after for membership in the set and outcome, consistency and deficit.
         Use \code{as.data.frame(x)} to display
         or export the complete table with its original columns.}
   \item{..., row.names, max}{Additional formatting arguments passed to
@@ -24,11 +29,13 @@ caseDiagnostics(expression, data, solution = FALSE, model = NULL, branch = NULL)
   \item{expression}{One quoted relation, such as \code{"X <- Y"} or
         \code{"A*B + C -> Y"}. The proposed condition or expression is on the
         left and the outcome on the right. \code{=>} and \code{<=} are also
-        accepted. Alternatively, supply a fitted \code{minimize()} object.}
+        accepted. In a comparison this is the first relation. Alternatively, supply a fitted \code{minimize()} object
+        or the first of two results from \code{caseDiagnostics()}.}
   \item{data}{A data frame or matrix containing the variables used in the
         expression. Expressions can include complements and multi-value
         category specifications supported by \code{admisc::compute()}.
-        Omit this argument for a fitted object.}
+        Omit this argument for a fitted object. When \code{expression} is
+        a saved diagnostics result, supply the second result here.}
   \item{solution}{Logical. Set to \code{TRUE} when the left side is the
         complete sufficient solution. A fitted model is automatically assessed
         as a complete sufficient solution.}
@@ -39,6 +46,11 @@ caseDiagnostics(expression, data, solution = FALSE, model = NULL, branch = NULL)
         from \code{names(fit$i.sol)}, for example \code{"C1P2"}. The default
         selects from \code{fit$solution}, including when the fit also contains
         intermediate branches.}
+  \item{after}{What to compare with the first analysis. A second relation
+        uses the original data. A data frame or matrix uses the original
+        relation on the supplied cases. To change both, pass
+        \code{list(expression = "A*B -> Y", data = revised)}.
+        A fitted model or saved diagnostics result uses its own cases.}
 }
 \details{
 The function compares the membership in the left-hand expression, X, with
@@ -87,6 +99,28 @@ For fitted models, X is the casewise maximum of the saved prime implicant
 memberships for the selected terms. Y is the recoded outcome used to build
 the truth table, including its polarity and any selected outcome categories.
 The cases follow their saved truth-table data order.
+
+For example, \code{caseDiagnostics("A -> Y", d, after = "A*B -> Y")}
+shows what happens to each case when the second condition is added.
+With \code{caseDiagnostics("A -> Y", d, after = revised)}, the relation
+stays the same and the measurements or cases may differ. This form uses the
+first analysis's relation on each dataset. A fitted object is assessed with
+its saved memberships. An explicitly supplied \code{solution}, \code{model}
+or \code{branch} applies to each analysis computed by the call.
+If the two fits need different selections, save each diagnostics result and
+use \code{caseDiagnostics(first, second)} to compare them.
+
+The case ID is the original data row name stored in
+the \code{case} column. Give the data stable row names before analysis:
+automatically assigned row numbers can refer to different cases in two files.
+IDs are matched exactly and must be unique, nonmissing and nonempty in each
+result. The comparison keeps the order of the first result, followed by
+cases found only in the second, in their original order.
+
+The two sets, outcomes and directions are the ones used in the original
+analyses. For example, a change from a path to a whole solution can change
+a coverage label even when the memberships coincide. Check the meanings
+of the two relations when interpreting a difference.
 }
 \value{
 A data frame with one row per case. It contains the case name, expression and
@@ -95,6 +129,20 @@ membership, coverage classification, quadrant, and crossover flag.
 The \code{expression}, \code{relation}, and \code{solution} attributes record
 the inputs. Fitted results also record the selected \code{model} number and,
 for intermediate solutions, the \code{branch} name.
+
+Comparing two results returns a \code{QCA_caseComparison} data frame with
+one row per distinct case ID. The \code{presence} column distinguishes
+\code{"both"}, \code{"before only"} and \code{"after only"}. For
+\code{set}, \code{outcome}, \code{deficit} and \code{uncovered}, the
+suffixes \code{.before}, \code{.after} and \code{.change} give the
+two values and their signed difference (after minus before). For
+\code{category}, \code{consistency}, \code{coverage}, \code{crossover}
+and \code{quadrant}, \code{.changed} records whether the two available
+values differ. A missing value on either side gives \code{NA} for that
+comparison. A case with incomplete measurements can still have
+\code{presence = "both"}. The \code{before} and \code{after} attributes
+retain the corresponding expression, relation, solution status and any
+model or branch selection.
 }
 \seealso{\code{\link{pof}}, \code{\link{XYplot}}, \code{\link{truthTable}}}
 \examples{
@@ -104,6 +152,17 @@ d <- data.frame(X = c(.8, .9, .8, .2, .3, .2),
 caseDiagnostics("X -> Y", d)
 caseDiagnostics("X <- Y", d)
 pof("X <- Y", data = d)
+
+# Two explanations for the same cases.
+d$Z <- c(.7, .6, .9, .3, .4, .2)
+caseDiagnostics("X -> Y", d, after = "X*Z -> Y")
+
+# Same explanation, revised memberships. Only the first analysis contains R3.
+revised <- d[c("R2", "R1", "R4", "R5", "R6"), ]
+revised["R1", "X"] <- .95
+comparison <- caseDiagnostics("X -> Y", d, after = revised)
+comparison
+as.data.frame(comparison)[c("case", "presence", "set.change", "deficit.change")]
 caseDiagnostics("X -> Y", d, solution = TRUE)
 
 tt <- truthTable(CVF, outcome = "PROTEST", incl.cut = 0.85)

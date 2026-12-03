@@ -16,7 +16,8 @@ Version 3.27
       brackets
     o Fixed: case-deletion retention probabilities, row dominance on small
       charts, and integer overflow in complexity()
-    o New: function caseDiagnostics() for both necessity and sufficiency
+    o New: function caseDiagnostics() for both necessity and sufficiency,
+      including comparison of relations or calibrations by case ID in one call
 
 Version 3.26
     o Improved: faster minimization and prime implicant chart solving. QCA
