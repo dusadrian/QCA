@@ -49,3 +49,66 @@
     }
     return(values)
 }
+
+
+`inclH` <- function(subset, superset) {
+    overlap <- fuzzyand(subset, superset)
+    excess <- fuzzyor(subset - superset, 0)
+    denominator <- sum(overlap + sqrt(excess * subset))
+    if (denominator == 0) {
+        return(NA_real_)
+    }
+    return(sum(overlap) / denominator)
+}
+
+`pof_add_functions` <- function(incl.cov, add, funargs_add, setms, outcome, relation, ...) {
+    if (!is.list(add)) {
+        if (!is.function(add)) {
+            admisc::stopError(
+                "The argument <add> should be a function or a list of functions.",
+                ... = ...
+            )
+        }
+
+        if (any(grepl("function", funargs_add))) {
+            funargs_add <- "X"
+        }
+
+        add <- list(add)
+        names(add) <- substr(funargs_add, 1, 5)
+    }
+
+    if (!all(unlist(lapply(add, is.function)))) {
+        admisc::stopError(
+            "Components from the list argument <add> should be functions.",
+            ... = ...
+        )
+    }
+
+    toadd <- matrix(nrow = nrow(incl.cov), ncol = length(add))
+    if (is.null(names(add))) {
+        names(add) <- paste0("X", seq(length(add)))
+    }
+
+    if (any(duplicated(substr(names(add), 1, 5)))) {
+        names(add) <- paste0("X", seq(length(add)))
+    }
+
+    colnames(toadd) <- substr(names(add), 1, 5)
+
+    for (i in seq(length(add))) {
+        measure <- add[[i]]
+        if (identical(measure, inclH) && nec(relation)) {
+            measure <- function(x, y) inclH(y, x)
+        }
+        coltoadd <- apply(
+            cbind(setms, fuzzyor(setms)),
+            2,
+            measure,
+            outcome
+        )
+        toadd[, i] <- coltoadd[seq_len(nrow(incl.cov))]
+    }
+
+    return(list(incl.cov = cbind(incl.cov, toadd), add = add))
+}

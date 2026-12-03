@@ -46,8 +46,15 @@
         setms <- unlist(setms, use.names = FALSE)
     }
 
+    # Resolve the built-in name only when the caller has no binding for it.
+    builtin.inclH <- identical(substitute(add), quote(inclH)) &&
+                     !exists("inclH", envir = parent.frame(), inherits = TRUE)
+    if (builtin.inclH) {
+        add <- list(inclH = inclH)
+    }
+
     if (is.null(setms) & !is.null(data)) {
-        if (is.null(by)) {
+        if (is.null(by) && !builtin.inclH) {
             return(pofind(data = data, outcome = outcome, relation = relation,
                 use.labels = use.labels, ... = ...))
         }
@@ -622,6 +629,7 @@
             funargs_add = funargs$add,
             setms = setms,
             outcome = outcome,
+            relation = relation,
             ... = ...
         )
         result.list$incl.cov <- added$incl.cov
@@ -652,7 +660,9 @@
             fit <- pof_term_rows(fit, terms, relation, addexpression)
             if (!is.null(add)) {
                 if (length(rows)) {
-                    fit <- pof_add_functions(fit, add, funargs$add, terms, gy, ...)$incl.cov
+                    fit <- pof_add_functions(
+                        fit, add, funargs$add, terms, gy, relation, ...
+                    )$incl.cov
                 }
                 else {
                     fit[substr(names(add), 1, 5)] <- NA_real_
@@ -901,52 +911,4 @@
             ),
             dots)
         ), class = "QCA_pof"))
-}
-
-`pof_add_functions` <- function(incl.cov, add, funargs_add, setms, outcome, ...) {
-    if (!is.list(add)) {
-        if (!is.function(add)) {
-            admisc::stopError(
-                "The argument <add> should be a function or a list of functions.",
-                ... = ...
-            )
-        }
-
-        if (any(grepl("function", funargs_add))) {
-            funargs_add <- "X"
-        }
-
-        add <- list(add)
-        names(add) <- substr(funargs_add, 1, 5)
-    }
-
-    if (!all(unlist(lapply(add, is.function)))) {
-        admisc::stopError(
-            "Components from the list argument <add> should be functions.",
-            ... = ...
-        )
-    }
-
-    toadd <- matrix(nrow = nrow(incl.cov), ncol = length(add))
-    if (is.null(names(add))) {
-        names(add) <- paste0("X", seq(length(add)))
-    }
-
-    if (any(duplicated(substr(names(add), 1, 5)))) {
-        names(add) <- paste0("X", seq(length(add)))
-    }
-
-    colnames(toadd) <- substr(names(add), 1, 5)
-
-    for (i in seq(length(add))) {
-        coltoadd <- apply(
-            cbind(setms, fuzzyor(setms)),
-            2,
-            add[[i]],
-            outcome
-        )
-        toadd[, i] <- coltoadd[seq_len(nrow(incl.cov))]
-    }
-
-    return(list(incl.cov = cbind(incl.cov, toadd), add = add))
 }

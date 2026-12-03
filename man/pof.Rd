@@ -14,7 +14,7 @@ of the \bold{\code{pof()}} function, to calculate parameters of fit for single c
 \usage{
 pof(setms = NULL, outcome = NULL, data = NULL, relation = "necessity",
     use.labels = FALSE, inf.test = "", incl.cut = c(0.75, 0.5), add = NULL, ..., by = NULL)
-    
+
 pofind(data = NULL, outcome = "", conditions = "", relation = "necessity",
     use.labels = FALSE, ..., by = NULL)
 }
@@ -31,7 +31,7 @@ pofind(data = NULL, outcome = "", conditions = "", relation = "necessity",
         or \bold{\code{"sufficiency"}}, partial words like \bold{\code{"suf"}} being
         accepted (see examples).}
   \item{use.labels}{Logical, use category labels if present.}
-  \item{inf.test}{Specifies the statistical inference test to be performed (currently 
+  \item{inf.test}{Specifies the statistical inference test to be performed (currently
        only \bold{\code{"binom"}}) and the critical significance level. It can be either
        a vector of length 2, or a single string containing both, separated by a comma.}
   \item{incl.cut}{The inclusion cutoff(s): either a single value for the presence of the
@@ -66,11 +66,11 @@ When specified as a matrix, \bold{\code{setms}} contains the crisp causal combin
 similar to those found in the truth table. The number of columns in the matrix should be
 equal to the number of causal conditions in the original \bold{\code{data}}. If some of
 them are minimized, they can be replaced by the numerical value \bold{\code{-1}} (see
-examples section). 
+examples section).
 
 More generally, \bold{\code{setms}} can be a numerical vector of line numbers from the
 implicant matrix (see function \bold{\code{\link{createMatrix}()}}), which are automatically
-transformed into their corresponding set membership scores. 
+transformed into their corresponding set membership scores.
 
 The argument \bold{\code{setms}} can also be a string expression, written in SOP - sum of
 products form.
@@ -93,6 +93,15 @@ it becomes the new outcome to be explained.
 The argument \bold{\code{outcome}} can also be a numerical vector of set membership
 values, either directly from the original data frame, or a recoded version (if
 originally multi-value).
+
+With \code{add = inclH}, the additional column uses the same case memberships
+as the standard fit measures. It divides the total overlap by the sum of that
+overlap and the adjusted departures. For subset membership \eqn{s} and
+superset membership \eqn{t}, the adjusted departure is
+\eqn{\sqrt{s \max(s - t, 0)}}{sqrt(s * max(s - t, 0))} (Haesebrouck, 2015).
+The proposed subset is the condition or configuration for sufficiency and
+the outcome for necessity. An empty subset gives \code{NA}. This option
+adds a column to the fit results and leaves the truth-table coding rule unchanged.
 
 The argument \bold{\code{inf.test}} provides the possibility to perform statistical
 inference tests, comparing the calculated inclusion score with a pair of thresholds
@@ -159,6 +168,10 @@ vol.54, no.4, pp.298-324, \doi{10.1177/0020715213508567}
 
 Schneider, C. and Wagemann, C. (2012) \emph{Set-Theoretic Metods for the Social Sciences.
 A Guide to Qualitative Comparative Analysis}. Cambridge: Cambridge University Press.
+
+Haesebrouck, T. (2015). Pitfalls in QCA's consistency measure.
+\emph{Journal of Comparative Politics}, 8(2), 65--80.
+\url{https://biblio.ugent.be/publication/6834276}
 }
 
 \seealso{\code{\link{minimize}}, \code{\link{superSubset}}}
@@ -227,14 +240,12 @@ pof(~NATPRIDE + GEOCON <- PROTEST, data = CVF)
 
 
 # -----
-# more parameters of fit, for instance Haesebrouck' consistency
+# Compare both inclusion scores for two fuzzy-set datasets
+first <- data.frame(X = c(0.8, 0.6, 1), Y = c(0.9, 0.7, 0.75))
+second <- data.frame(X = c(0.8, 0.6, 0.25), Y = c(0.9, 0.7, 0))
 
-inclH <- function(x, y) {
-    sum(fuzzyand(x, y)) /
-    sum(fuzzyand(x, y) + sqrt(fuzzyor(x - y, 0) * x))
-}
-
-pof(~NATPRIDE + GEOCON -> ~PROTEST, data = CVF, add = inclH)
+pof("X -> Y", data = first, add = inclH)
+pof("X -> Y", data = second, add = inclH)
 }
 }
 
