@@ -1,13 +1,11 @@
 Version 3.27
-    o New: pof() can report fit by group, with case counts and membership
-      totals for each term
-    o Fixed: crisp calibration keeps values exactly at a threshold in the
-      lower group, matching indirect calibration and admisc::recode()
     o Improved: faster truth table construction by reusing the translated
       outcome
     o Improved: faster retention() calculations by counting cases within
       each configuration
     o Improved: SAT solver and independent verifier
+    o Fixed: crisp calibration keeps values exactly at a threshold in the
+      lower group, matching indirect calibration and admisc::recode()
     o Fixed: truth table contradictions with a frequency cutoff, exclusions
       with binomial tests, case attribution near 0.5, and large configuration
       numbers
@@ -16,6 +14,10 @@ Version 3.27
       brackets
     o Fixed: case-deletion retention probabilities, row dominance on small
       charts, and integer overflow in complexity()
+    o Fixed: row indexing bug in getSolution() affecting intermediate solution
+      (thanks to Alessia Damonte for the report)
+    o New: pof() can report fit by group, with case counts and membership
+      totals for each term
     o New: function caseDiagnostics() for both necessity and sufficiency,
       including comparison of relations or calibrations by case ID in one call
 
