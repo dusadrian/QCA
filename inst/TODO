@@ -1,2 +1,12 @@
 - inference-statistical tests for fuzzy sets (check paper by Bear Braumoeller, and
   Eliason and Stryker)
+- examine whether Boolean absorption preserves the meaning of nested directional
+  expectations. With 000 positive and all A=1 rows negative (order A, B, C),
+  dir.exp = "~A*B" makes 010 easy and gives ~A*~C. Adding the already fixed
+  ~A as a separate expectation ("~A, ~A*B") absorbs the group, makes 010
+  difficult and gives ~A*~B*~C. Should the group still permit B to change?
+- clarify how to report difficult counterfactuals when all directional
+  expectations are unspecified. With 00 positive, 10 and 11 negative, and
+  dir.exp = "-, -", the parsimonious model ~A uses 01 as its only simplifying
+  assumption. The intermediate formula is ~A*~B and both EC and DC are empty.
+  Should DC contain 01 so that EC and DC account for every assumption?

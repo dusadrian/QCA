@@ -808,7 +808,7 @@
     }
 
 
-    if (SA & 3^length(noflevels) < 2^31) {
+    if (SA && length(noflevels) < 20L) {
         # Temporal QCA can omit condition columns from the expressions.
         expr.columns <- match(colnames(inputt), colnames(p.sol$reduced$expressions), nomatch = 0L)
         output$SA <- .Call(
@@ -924,12 +924,16 @@
                     i.sol[[index]]$c.sol          <- c.sol$solution.list[[1]][[c.s]]
                     i.sol[[index]]$p.sol          <- p.sol$solution.list[[1]][[p.s]]
 
-                    expr.cases <- rep(NA, nrow(i.sol.index$reduced$expressions))
+                    fit.primes <- rownames(i.sol[[index]]$primes)
+                    if (length(i.sol[[index]]$solution) == 1L) {
+                        fit.primes <- i.sol[[index]]$solution[[1L]]
+                    }
+                    expr.cases <- rep(NA, length(fit.primes))
 
 
                     if (use.letters) {
                         mtrxlines <- makeChart(
-                            primes = rownames(i.sol.index$reduced$expressions),
+                            primes = fit.primes,
                             configs = tt.rows,
                             snames = LETTERS[seq(length(conditions))],
                             mv = mv,
@@ -938,7 +942,7 @@
                     }
                     else {
                         mtrxlines <- makeChart(
-                            primes = rownames(i.sol.index$reduced$expressions),
+                            primes = fit.primes,
                             configs = tt.rows,
                             snames = conditions,
                             mv = mv,
@@ -954,10 +958,7 @@
                     }
 
                     poflist <- list(
-                        setms = paste(
-                            rownames(i.sol.index$reduced$expressions),
-                            collapse = "+"
-                        ),
+                        setms = paste(fit.primes, collapse = "+"),
                         outcome = tt$options$outcome,
                         data = indata,
                         relation = "sufficiency",
@@ -1000,6 +1001,12 @@
 
         names(output$SA) <- paste("M", prettyNums, sep = "")
         output$SA <- lapply(output$SA, as.data.frame)
+    }
+    else if (SA && !is.null(dir.exp) && !identical(include, "")) {
+        warning(
+            "With 20 or more conditions, QCA skips simplifying assumptions and the requested intermediate solution.",
+            call. = FALSE
+        )
     }
 
     if (any(names(output) == "i.sol")) {

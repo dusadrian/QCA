@@ -75,6 +75,10 @@ The argument \bold{\code{dir.exp}} is used to specify directional expectations, 
 described by Ragin (2003). They can be specified using SOP (sum of products)
 expressions, which opens up the possibility to experiment with conjunctural
 directional expectations. "Don't care" conditions are simply left unspecified.
+With 20 or more conditions, a request for an intermediate solution produces a
+warning. QCA skips the calculation of simplifying assumptions and the
+intermediate solution.
+
 For each conservative term contained in a parsimonious term, the latter's
 literals are retained. A conjunctural expectation is evaluated as a group
 against the conservative term. When the group contradicts that term, its

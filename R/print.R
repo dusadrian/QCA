@@ -14,6 +14,13 @@
     cat("\n")
 }
 
+`intermediateModelFit` <- function(branch, model) {
+    if (length(branch$IC$individual)) {
+        return(branch$IC$individual[[model]]$sol.incl.cov)
+    }
+    return(branch$IC$sol.incl.cov)
+}
+
 `print.QCA_chain` <- function(x, ...) {
     dots <- list(...)
 
@@ -50,46 +57,22 @@
                 }
 
                 if (is.element("i.sol", names(x))) {
-                    sufnec <- logical(length(x$i.sol))
-
-                    for (i in seq(length(x$i.sol))) {
-                        if (is.element("overall", names(x$i.sol[[i]]$IC))) {
-                            sufnec[i] <- all(admisc::agteb(x$i.sol[[i]]$IC$overall$sol.incl.cov[c(1, 3)], c(sol.cons, sol.cov)))
-                        }
-                        else {
-                            sufnec[i] <- all(admisc::agteb(x$i.sol[[i]]$IC$sol.incl.cov[c(1, 3)], c(sol.cons, sol.cov)))
-                        }
-                    }
-
-                    if (any(sufnec)) {
-                        # x$i.sol <- x$i.sol[sufnec]
-
-                        # count the number of sufnec solutions
-                        # total <- sum(unlist(lapply(x$i.sol, function(x) length(x$solution))))
-                        # prettyNums <- formatC(seq(total), digits = nchar(total) - 1, flag = 0)
-
-                        # solcount <- 1
-                        for (i in seq(length(x$i.sol))) {
-
-                            if (sufnec[i]) {
-
-                                prettyNums <- formatC(seq(length(x$solution)), digits = nchar(length(x$solution)) - 1, flag = 0)
-
-                                for (sol in seq(length(x$i.sol[[i]]$solution))) {
-                                    # preamble <- sprintf("M%s:", prettyNums[solcount])
-                                    # solcount <- solcount + 1
-                                    preamble <- sprintf("M%s-%s:", i, sol)
-                                    preamble <- paste(preamble, paste(rep(" ", 7 - nchar(preamble)), collapse = ""), sep = "")
-                                    cat(preamble)
-                                    cat(admisc::prettyString(x$i.sol[[i]]$solution[[sol]], line.length - 7, 7, "+", "<->", outcome), "\n")
-                                }
-
+                    for (i in seq_along(x$i.sol)) {
+                        branch <- x$i.sol[[i]]
+                        for (sol in seq_along(branch$solution)) {
+                            fit <- intermediateModelFit(branch, sol)
+                            meets.cutoffs <- admisc::agteb(
+                                fit[c("inclS", "covS")], c(sol.cons, sol.cov)
+                            )
+                            if (isTRUE(all(meets.cutoffs))) {
+                                cat(sprintf("%-7s", sprintf("M%s-%s:", i, sol)))
+                                cat(admisc::prettyString(
+                                    branch$solution[[sol]], line.length - 7, 7, "+", "<->", outcome
+                                ), "\n")
+                                toreturn <- TRUE
                             }
                         }
-
-                        toreturn <- TRUE
                     }
-
                 }
                 else {
                     sufnec <- logical(length(x$solution))
@@ -1331,27 +1314,6 @@
 
     if (is.element("i.sol", names(x))) {
 
-        sufnec <- logical(length(x$i.sol))
-
-        for (i in seq(length(x$i.sol))) {
-            if (is.element("overall", names(x$i.sol[[i]]$IC))) {
-                # sufnec[i] <- admisc::agteb(x$i.sol[[i]]$IC$overall$sol.incl.cov[c(1, 3)], c(sol.cons. sol.cov))
-                sufnec[i] <- all(admisc::agteb(x$i.sol[[i]]$IC$overall$sol.incl.cov[3], sol.cov))
-            }
-            else {
-                # sufnec[i] <- admisc::agteb(x$i.sol[[i]]$IC$sol.incl.cov[c(1, 3)], c(sol.cons. sol.cov))
-                sufnec[i] <- all(
-                    admisc::agteb(
-                        x$i.sol[[i]]$IC$sol.incl.cov[3],
-                        sol.cov
-                    )
-                )
-            }
-        }
-
-
-        sufnec.char <- rep("", length(sufnec))
-
         uniques <- unique(lapply(x$i.sol, function(x) x$solution))
 
         for (j in seq(length(uniques))) {
@@ -1393,11 +1355,11 @@
 
                 xsol <- x$i.sol[[i]]$solution[[sol]]
 
-                sufnec.char[i] <- paste(
-                    ifelse(sufnec[i], "<", ""),
-                    "->",
-                    sep = ""
-                )
+                fit <- intermediateModelFit(x$i.sol[[i]], sol)
+                arrow <- "->"
+                if (isTRUE(admisc::agteb(fit$covS, sol.cov))) {
+                    arrow <- "<->"
+                }
 
                 if (length(x$i.sol[[i]]$essential) > 0) {
                     xsol <- xsol[!is.element(xsol, x$i.sol[[i]]$essential)]
@@ -1435,7 +1397,7 @@
                             line.length - 7,
                             7,
                             "+",
-                            sufnec.char[i],
+                            arrow,
                             outcome
                         ),
                         "\n"
@@ -1455,7 +1417,7 @@
                             line.length - 7,
                             7,
                             "+",
-                            sufnec.char[i],
+                            arrow,
                             outcome
                         ),
                         "\n"
