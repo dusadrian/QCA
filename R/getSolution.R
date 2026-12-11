@@ -161,6 +161,7 @@
     # both expressions and reduced$expressions are needed             
     # the unreduced expressions for the directional expectations
     reduced <- list(expressions = expressions, mtrx = mtrx)
+    reduced.rows <- integer(0)
     
     if (nrow(mtrx) > 0) {
         #--------------------------------------
@@ -189,6 +190,12 @@
         tokeep <- sort(unique(as.vector(unique(sol.matrix))))
         all.PIs <- rownames(mtrx)[tokeep]
         solm <- matrix(as.integer(sol.matrix), nrow = nrow(sol.matrix))
+
+        # The counterfactual calculation indexes the unreduced expressions.
+        if (length(reduced.rows) > 0) {
+            selected <- solm > 0L
+            solm[selected] <- reduced.rows[solm[selected]]
+        }
         
         sol.matrix[sol.matrix == 0] <- NA
         sol.matrix <- matrix(rownames(mtrx)[sol.matrix], nrow = nrow(sol.matrix))
