@@ -1,4 +1,4 @@
-`filterCases` <- function(data, outcome, incl.cut = 1, subset) {
+`filterCases` <- function(data, subset, outcome, incl.cut = 1) {
 
     if (!is.data.frame(data)) {
         admisc::stopError("The input data should be a data frame.")
