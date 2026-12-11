@@ -143,10 +143,21 @@
             admisc::stopError("Specify conditions separate from the outcome.")
         }
     }
-    else {
-        # if (is.character(conditions) & length(conditions) == 1) {
-            conditions <- admisc::splitstr(conditions)
-        # }
+
+    if (length(conditions) == 1 && is.character(conditions)) {
+        conditions <- admisc::splitstr(conditions)
+        if (any(grepl(":", conditions))) {
+            if (length(conditions) > 1) {
+                admisc::stopError("Only one sequence of conditions allowed.")
+            }
+
+            ends <- strsplit(conditions, ":", fixed = TRUE)[[1]]
+            positions <- match(ends, colnames(data))
+            if (length(positions) != 2 || anyNA(positions)) {
+                admisc::stopError("Conditions not found in the data.")
+            }
+            conditions <- colnames(data)[seq(positions[1], positions[2])]
+        }
     }
 
     if (length(conditions) > 25) {
@@ -198,8 +209,18 @@
         initial.data <- data
     }
 
+    # admisc::simplify() supplies configurations already encoded as zero-based rows.
+    levels <- lapply(
+        data[intersect(conditions, names(data))], conditionLevels, infer = !isTRUE(dots$simplify)
+    )
+    sparse <- sparseLevels(levels)
+    check.data <- data
+    for (condition in names(sparse)) {
+        check.data[[condition]] <- recodeCondition(data[[condition]], sparse[[condition]])
+    }
+
     verify.tt(
-        data,
+        check.data,
         outcome,
         conditions,
         complete,
@@ -210,16 +231,6 @@
         ... = ...
     )
 
-    if (length(conditions) == 1) {
-        if (grepl(":", conditions)) {
-            # they are already verified as existing columns, in verify.tt()
-            nms <- colnames(data)
-            cs <- unlist(strsplit(conditions, split = ":"))
-            conditions <- nms[seq(which(nms == cs[1]), which(nms == cs[2]))]
-        }
-    }
-
-
     if (!compound && length(intersect(conditions, outcome.columns))) {
         admisc::stopError("An outcome column cannot also be a condition.")
     }
@@ -229,6 +240,7 @@
     }
     outcome.column <- if (compound) outcome else admisc::notilde(outcome)
     data <- data[, c(conditions, outcome.column), drop = FALSE]
+    data[names(sparse)] <- check.data[names(sparse)]
     if (neg.out || (!compound && admisc::tilde1st(outcome))) {
         data[, outcome.column] <- 1 - data[, outcome.column]
     }
@@ -238,6 +250,20 @@
 
     infodata <- admisc::getInfo(data[, conditions, drop = FALSE])
 
+    for (i in seq_along(conditions)) {
+        n <- length(levels[[conditions[i]]])
+        if (n == 0 || infodata$fuzzy.cc[i]) {
+            next
+        }
+        # A temporal don't-care occupies the slot after the crisp categories.
+        n <- n + infodata$hastime[i]
+        if (infodata$hastime[i]) {
+            dc <- infodata$data[[i]] == infodata$noflevels[i] - 1
+            infodata$data[[i]][dc] <- n - 1
+        }
+        infodata$noflevels[i] <- n
+    }
+
     data[, conditions] <- infodata$data # having treated the "don't care" cells
     hastime <- infodata$hastime
     fuzzy.cc <- infodata$fuzzy.cc
@@ -246,6 +272,9 @@
     rownames(data) <- rownames(initial.data)
 
     categories <- infodata$categories
+    for (condition in intersect(names(categories), names(sparse))) {
+        attr(categories[[condition]], "QCA.levels") <- sparse[[condition]]
+    }
     if (declared & !is.null(categories)) {
         categories[[outcome]] <- names(outcomelabels)
     }
@@ -604,7 +633,12 @@
     numerics <- unlist(lapply(initial.data, admisc::possibleNumeric))
     colnames(initial.data)[!numerics] <- initialcols[!numerics]
 
-    multivalue <- multivalue | any(noflevels > 2)
+    multivalue <- multivalue | any(noflevels > 2) | length(sparse) > 0
+    for (i in match(names(sparse), conditions)) {
+        values <- sparse[[conditions[i]]]
+        tt[[i]] <- recodeCondition(tt[[i]], values, restore = TRUE)
+        removed[[i]] <- recodeCondition(removed[[i]], values, restore = TRUE)
+    }
     x <- list(
         tt = tt,
         indexes = rownstt,
@@ -633,6 +667,10 @@
         )
     )
 
+    if (length(sparse)) {
+        x$level.values <- sparse
+    }
+
     if (any(obremove)) {
         removed$cases <- ""
         removed$cases <- casesexcl
@@ -652,6 +690,9 @@
             ),
             class = "QCA_tt"
         )
+        if (length(sparse)) {
+            x$removed$level.values <- sparse
+        }
     }
 
     # also verify if not already letters
@@ -670,6 +711,10 @@
     if (!is.null(frcallist)) {
         tempcall <- callist
         for (i in seq(2, length(tempcall))) {
+            if (identical(names(tempcall)[i], "conditions")) {
+                tempcall[[i]] <- conditions
+                next
+            }
             tc <- tryCatch(eval.parent(tempcall[[i]]), error = function(e) e)
             if (is.list(tc) && identical(names(tc), c("message", "call"))) {
                 tc <- as.character(tempcall[[i]])

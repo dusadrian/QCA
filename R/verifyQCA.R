@@ -121,9 +121,6 @@ function(data, ...) {
     
     # determine if it's a dataframe
 
-    dots <- list(...)
-    simplify <- isTRUE(dots$simplify)
-    
     if (is.data.frame(data)) {
         if (is.null(colnames(data))) {
             admisc::stopError(
@@ -145,16 +142,7 @@ function(data, ...) {
                 y <- na.omit(admisc::asNumeric(x))
 
                 if (admisc::wholeNumeric(y)) {
-                    mvuncal <- length(seq(0, max(y))) > 20 ||
-                    (
-                        !simplify && # a call via simplify() from admisc might have a data generated with expand()
-                        any(y > 1) && # to capture mv conditions only
-                        !setequal(
-                            sort(unique(y)),
-                            seq(0, max(y))
-                        )
-                    )
-                    
+                    mvuncal <- max(y) >= 20
                 }
                 else {
                     uncal <- any(y > 1)
@@ -258,16 +246,6 @@ function(data, ...) {
     }
     
     if (!identical(conditions, "")) {
-        
-        if (length(conditions) == 1 & is.character(conditions)) {
-            conditions <- admisc::splitstr(conditions)
-            if (any(grepl(":", conditions)) & length(conditions) > 1) {
-                admisc::stopError(
-                    "Only one sequence of conditions allowed."
-                )
-            }
-            conditions <- unlist(strsplit(conditions, split = ":"))
-        }
         
         if (is.element(outcome, conditions)) {
             admisc::stopError(
@@ -430,7 +408,8 @@ function(data, outcome = "", conditions = "", explain = "",
 
 
 `verify.dir.exp` <- function(
-    data, outcome, conditions, noflevels, dir.exp = "", enter = NULL
+    data, outcome, conditions, noflevels, dir.exp = "", enter = NULL,
+    level.values = NULL
 ) {
 
     if (is.null(enter)) enter <- "\n"
@@ -501,6 +480,9 @@ function(data, outcome = "", conditions = "", explain = "",
                 
                 if (any(values != "-")) {
                     values <- admisc::asNumeric(setdiff(values, "-"))
+                    if (length(level.values[[conditions[i]]])) {
+                        values <- match(values, level.values[[conditions[i]]]) - 1L
+                    }
                     
                     # if (length(setdiff(values, seq(length(baselist[[i]])) - 1) > 0)) {
                     if (length(setdiff(values, seq(noflevels[i]) - 1)) > 0) {
@@ -527,6 +509,7 @@ function(data, outcome = "", conditions = "", explain = "",
             dir.exp <- expression
         }
         else {
+            dir.exp <- recodeLevelExpressions(dir.exp, level.values)
             if (length(dir.exp) == 1) {
                 if (!grepl("[+]", dir.exp) &  grepl("[,]", dir.exp)) {
                     if (multivalue) {
@@ -550,7 +533,7 @@ function(data, outcome = "", conditions = "", explain = "",
         dir.exp <- paste(dir.exp, collapse = "+") # just in case it's a vector
         
         if (!multivalue) {
-            if (any(noflevels > 2)) {
+            if (any(noflevels > 2) || length(level.values)) {
                 admisc::stopError(
                     paste(
                         "For multivalue data, directional expectations",

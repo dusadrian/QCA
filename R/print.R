@@ -1900,10 +1900,18 @@
 
         wOUT <- which(colnames(x$tt) == "OUT")
 
+        conditions <- x$options$conditions
+        if (is.null(conditions)) {
+            conditions <- names(x$tt)
+        }
         if (x$options$use.labels && length(x$categories) > 0) {
             outcome <- x$options$outcome
-            for (fcond in setdiff(names(x$categories), outcome)) {
-                x$tt[, fcond] <- x$categories[[fcond]][x$tt[, fcond] + 1]
+            for (fcond in intersect(names(x$categories), conditions)) {
+                i <- match(fcond, conditions)
+                labels <- x$categories[[fcond]]
+                values <- attr(labels, "QCA.levels", exact = TRUE)
+                codes <- if (is.null(values)) x$tt[[i]] + 1L else match(x$tt[[i]], values)
+                x$tt[[i]] <- labels[codes]
             }
 
             if (is.element(outcome, names(x$categories))) {
@@ -1911,6 +1919,12 @@
                 x$tt[, wOUT][obs] <- x$categories[[outcome]][
                     as.numeric(x$tt[, wOUT][obs]) + 1
                 ]
+            }
+        }
+
+        for (i in match(names(x$level.values), conditions)) {
+            if (is.numeric(x$tt[[i]])) {
+                x$tt[[i]] <- sprintf("%.0f", x$tt[[i]])
             }
         }
 

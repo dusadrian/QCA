@@ -111,11 +111,20 @@
     SSR <- NULL
 
     if (any(is.element(type, 0:1))) {
+        levels <- NULL
+        if (inherits(obj, "QCA_tt") && length(obj$level.values)) {
+            if (!any(grepl(mvregexp, expression))) {
+                expression <- admisc::mvSOP(expression, snames = conditions)
+            }
+            expression <- recodeLevelExpressions(expression, obj$level.values)
+            levels <- noflevels
+        }
         # translate() can deal with a vector of SOPs, but just in case:
         trexp <- attr(
             admisc::translate(
                 paste(expression, collapse = "+"),
                 snames = conditions,
+                noflevels = levels,
                 retlist = TRUE
             ),
             "retlist"

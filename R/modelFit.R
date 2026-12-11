@@ -31,6 +31,15 @@
     if (model$tt$options$use.letters) {
         snames <- LETTERS[seq(length(snames))]
     }
+    level.values <- model$tt$level.values
+    fit.data <- model$tt$initial.data
+    if (length(level.values)) {
+        fit.data[names(level.values)] <- model$tt$recoded.data[names(level.values)]
+        conditions <- model$tt$options$conditions
+        names(fit.data)[match(conditions, names(fit.data))] <- snames
+        names(level.values) <- snames[match(names(level.values), conditions)]
+    }
+    fit.theory <- recodeLevelExpressions(theory, level.values)
 
     pims <- model$pims
 
@@ -108,12 +117,13 @@
     for (i in seq(length(models))) {
         expression <- models[i]
         cpims <- pims[, unlist(strsplit(expression, split = " \\+ ")), drop = FALSE]
-        cpims$model <- admisc::compute(expression, data = model$tt$initial.data)
+        fit.expression <- recodeLevelExpressions(expression, level.values)
+        cpims$model <- admisc::compute(fit.expression, data = fit.data)
 
         testheory <- admisc::tryCatchWEM(
             cpims$theory <- admisc::compute(
-                theory,
-                data = model$tt$initial.data,
+                fit.theory,
+                data = fit.data,
                 enter = ""
             )
         )
@@ -129,13 +139,17 @@
 
         intersections <- rep("", 4)
 
-        negtheory <- invert(theory, snames = snames, noflevels = noflevels)[[1]][1]
-        negexp <- invert(expression, snames = snames, noflevels = noflevels)[[1]][1]
+        negtheory <- invert(
+            fit.theory, snames = snames, noflevels = noflevels, simplify = !length(level.values)
+        )[[1]][1]
+        negexp <- invert(
+            fit.expression, snames = snames, noflevels = noflevels, simplify = !length(level.values)
+        )[[1]][1]
 
         intersections[1] <- do.call(
             admisc::intersection,
             c(
-                list(theory, expression),
+                list(fit.theory, fit.expression),
                 arglist
             )
         )
@@ -145,7 +159,7 @@
             c(
                 list(
                     negtheory,
-                    expression
+                    fit.expression
                 ),
                 arglist
             )
@@ -155,7 +169,7 @@
             admisc::intersection,
             c(
                 list(
-                    theory,
+                    fit.theory,
                     negexp
                 ),
                 arglist
@@ -181,18 +195,28 @@
                 cpims[[intnms[nm]]] <- rep(0, nrow(model$tt$initial.data))
             }
             else {
-                cpims[[intnms[nm]]] <- admisc::compute(int, data = model$tt$initial.data)
+                cpims[[intnms[nm]]] <- admisc::compute(int, data = fit.data)
             }
         }
 
         intersections[intersections == ""] <- "-"
+        intersections <- recodeLevelExpressions(intersections, level.values, restore = TRUE)
         names(intersections) <- intnms
 
-        neg.out <- admisc::hastilde(model$tt$options$outcome)
+        if (length(level.values)) {
+            recdata <- model$tt$recoded.data
+            fitted.outcome <- as.numeric(recdata[[ncol(recdata)]])
+            neg.out <- FALSE
+        }
+        else {
+            fitted.outcome <- as.numeric(
+                model$tt$initial.data[, admisc::notilde(model$tt$options$outcome)]
+            )
+            neg.out <- admisc::hastilde(model$tt$options$outcome)
+        }
         pofobj <- pof(
             cpims,
-            # as.numeric to get rid of the "declared" class, if there
-            as.numeric(model$tt$initial.data[, admisc::notilde(model$tt$options$outcome)]),
+            fitted.outcome,
             relation = "sufficiency",
             neg.out = neg.out
         )

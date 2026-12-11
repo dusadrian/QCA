@@ -1424,7 +1424,8 @@ SEXP C_QMC(SEXP tt, SEXP noflevels) {
 
     for (int r = 0; r < nimplicants; r++) {
         for (int c = 0; c < nconds; c++) {
-            p_tempmat[r * nconds + c] = p_tt[c * nimplicants + r];  // initiate with the transposed truth table
+            // A condition with a single possible value is unrestricted.
+            p_tempmat[r * nconds + c] = p_noflevels[c] == 1 ? 0 : p_tt[c * nimplicants + r];
         }
     }
 

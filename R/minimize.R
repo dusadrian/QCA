@@ -317,6 +317,8 @@
         indata[[outcome]] <- admisc::compute(outcome, indata)
     }
     indata <- indata[, colnames(recdata), drop = FALSE]
+    level.values <- tt$level.values
+    indata[names(level.values)] <- recdata[names(level.values)]
     ###
 
     use.letters <- tt$options$use.letters
@@ -347,6 +349,9 @@
         x[is.element(x, c("-", "dc"))] <- -1
         return(admisc::asNumeric(x))
     }))
+    for (i in match(names(level.values), conditions)) {
+        tt$tt[[i]] <- recodeCondition(tt$tt[[i]], level.values[[conditions[i]]])
+    }
 
     # if (!is.null(tt$options$exclude)) {
     #     if (identical(include, "")) {
@@ -453,6 +458,10 @@
     }
     else {
         colnms <- colnames(recdata[, seq(ncol(inputt)), drop = FALSE])
+    }
+    expression.levels <- level.values
+    if (length(expression.levels) && use.letters) {
+        names(expression.levels) <- colnms[match(names(expression.levels), conditions)]
     }
 
     admisc::setColnames(expressions, colnms)
@@ -730,6 +739,9 @@
         }
 
         poflist$use.labels <- output$tt$use.labels
+        if (length(expression.levels)) {
+            poflist$level.values <- expression.levels
+        }
 
         listIC <- do.call("pof", poflist)
 
@@ -828,7 +840,9 @@
             if (!identical(c.sol$solution.list, NA)) {
 
             # return(list(data = recdata, outcome = outcome, conditions = conditions, noflevels = noflevels, dir.exp = dir.exp))
-            dir.exp <- verify.dir.exp(recdata, outcome, conditions, noflevels, dir.exp, enter)
+            dir.exp <- verify.dir.exp(
+                recdata, outcome, conditions, noflevels, dir.exp, enter, level.values
+            )
             isoliscsol <- identical(dir.exp, matrix(0L, ncol = length(conditions)))
 
             # return(dir.exp)
@@ -963,6 +977,12 @@
                     }
 
                     poflist$use.labels <- output$tt$use.labels
+                    if (length(expression.levels)) {
+                        poflist$level.values <- expression.levels
+                        if (poflist$use.letters) {
+                            names(poflist$data)[seq_along(conditions)] <- colnms
+                        }
+                    }
                     # return(poflist)
                     i.sol[[index]]$IC <- do.call("pof", poflist)
                     i.sol[[index]]$IC$options$show.cases <- show.cases
@@ -1006,7 +1026,54 @@
         output$tt$options$outcome <- paste(output$tt$options$outcome, "[1]", sep = "")
     }
 
+    if (length(expression.levels)) {
+        output <- restoreSolutionLevels(output, expression.levels)
+    }
+
     return(structure(output, class = "QCA_min"))
+}
+
+
+`restoreSolutionLevels` <- function(output, levels) {
+    restore <- function(x) recodeLevelExpressions(x, levels, restore = TRUE)
+    restoreChart <- function(x) {
+        rownames(x) <- restore(rownames(x))
+        primes <- attr(x, "PI", exact = TRUE)
+        if (!is.null(primes)) {
+            rownames(primes) <- restore(rownames(primes))
+            attr(x, "PI") <- primes
+        }
+        return(x)
+    }
+    restoreRows <- function(x) {
+        for (condition in intersect(colnames(x), names(levels))) {
+            x[, condition] <- recodeCondition(x[, condition], levels[[condition]], restore = TRUE)
+        }
+        return(x)
+    }
+
+    output$initials <- restore(output$initials)
+    output$solution <- lapply(output$solution, restore)
+    output$essential <- restore(output$essential)
+    rownames(output$primes) <- restore(rownames(output$primes))
+    output$PIchart <- restoreChart(output$PIchart)
+
+    if (length(output$SA)) {
+        output$SA <- lapply(output$SA, restoreRows)
+    }
+    for (i in seq_along(output$i.sol)) {
+        branch <- output$i.sol[[i]]
+        branch$solution <- lapply(branch$solution, restore)
+        branch$essential <- restore(branch$essential)
+        branch$c.sol <- restore(branch$c.sol)
+        branch$p.sol <- restore(branch$p.sol)
+        rownames(branch$primes) <- restore(rownames(branch$primes))
+        branch$PIchart <- restoreChart(branch$PIchart)
+        branch$EC <- restoreRows(branch$EC)
+        branch$DC <- restoreRows(branch$DC)
+        output$i.sol[[i]] <- branch
+    }
+    return(output)
 }
 
 

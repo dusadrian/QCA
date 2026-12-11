@@ -79,6 +79,8 @@
     )
 
     dots <- list(...)
+    level.values <- dots$level.values
+    dots$level.values <- NULL
 
     if (isTRUE(dots$categorical)) { # backwards compatibility
         use.labels <- TRUE
@@ -141,6 +143,19 @@
         groups <- pof_groups(by, data, nrow(data))
     }
 
+    if (is.null(level.values) && !is.null(data) && is.character(setms) &&
+        any(grepl(mvregexp, c(setms, if (is.character(outcome)) outcome)))) {
+        data <- as.data.frame(data)
+        level.values <- sparseLevels(lapply(data, conditionLevels))
+        setms <- recodeLevelExpressions(setms, level.values)
+        if (is.character(outcome)) {
+            outcome <- recodeLevelExpressions(outcome, level.values)
+        }
+        for (condition in names(level.values)) {
+            data[[condition]] <- recodeCondition(data[[condition]], level.values[[condition]])
+        }
+    }
+
     # getInfo() can interpret a missing crisp value as a temporal category.
     # Translate the observed levels first and keep the original missing positions.
     missing.values <- NULL
@@ -176,6 +191,9 @@
 
         infodata <- admisc::getInfo(data)
         categories <- infodata$categories
+        for (condition in intersect(names(categories), names(level.values))) {
+            attr(categories[[condition]], "QCA.levels") <- level.values[[condition]]
+        }
 
         data <- infodata$data
 
@@ -566,6 +584,16 @@
 
     if (neg.out) {
         outcome <- admisc::getLevels(outcome) - outcome - 1
+    }
+
+    if (length(level.values)) {
+        colnames(setms) <- recodeLevelExpressions(colnames(setms), level.values, restore = TRUE)
+        if (length(dots$solution.list)) {
+            dots$solution.list <- lapply(
+                dots$solution.list, recodeLevelExpressions, levels = level.values, restore = TRUE
+            )
+            dots$essential <- recodeLevelExpressions(dots$essential, level.values, restore = TRUE)
+        }
     }
 
     result.list <- list()

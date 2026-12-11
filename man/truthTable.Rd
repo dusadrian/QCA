@@ -46,9 +46,17 @@ truthTable(data, outcome = "", conditions = "", incl.cut = 1, n.cut = 1, pri.cut
 \details{
 The \bold{\code{data}} should always be provided as a data frame, with calibrated columns.
 
-Calibration can be either crisp, with 2 or more values starting from 0, or fuzzy with
-continous scores from 0 to 1. Raw data containing relative frequencies can
-also be continous between 0 and 1, but these are not calibrated, fuzzy data.
+Calibration can be crisp or fuzzy, with continuous fuzzy memberships from 0 to 1.
+Numeric multivalue conditions use non-negative whole numbers as category values.
+For example, the values 0, 2 and 1000000 define three categories. The truth table
+uses consecutive internal codes while retaining the calibrated values in the
+table, symbolic exclusions and solutions.
+
+For an ordinary numeric column the multivalue categories are inferred from the
+distinct values in the supplied data. To keep the full set of categories in a
+panel analysis, apply \code{\link{filterCases}()} to the full panel before
+constructing the truth table for a subset. A category absent from the subset
+then appears in the complete truth table with zero cases.
 
 Some columns can contain the placeholder \bold{\code{"-"}} indicating a \dQuote{don't care},
 which is used to indicate the temporal order between other columns in tQCA. These
@@ -190,7 +198,8 @@ An object of class \code{"tt"}, a list containing the following components:
 \bold{indexes} \tab The line numbers for the observed causal configurations.\cr
 \bold{noflevels} \tab A vector with the number of values for each causal condition.\cr
 \bold{initial.data} \tab The initial data.\cr
-\bold{recoded.data} \tab The crisp version of the \bold{\code{initial.data}}, if fuzzy.\cr
+\bold{recoded.data} \tab Data used in the analysis, with internal codes for sparse categories.\cr
+\bold{level.values} \tab Original values in internal code order, returned for recoded conditions.\cr
 \bold{cases} \tab The cases for each observed causal configuration.\cr
 \bold{DCC} \tab Deviant cases for consistency.\cr
 \bold{minmat} \tab The membership scores matrix of cases in the observed truth table combinations.\cr

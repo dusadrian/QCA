@@ -1,3 +1,103 @@
+`conditionLevels` <- function(x, infer = TRUE) {
+    values <- attr(x, "QCA.levels", exact = TRUE)
+    n <- attr(x, "QCA.noflevels", exact = TRUE)
+    if (!infer && is.null(values) && is.null(n)) {
+        return(NULL)
+    }
+    if ((!is.numeric(x) && !is.character(x)) || !is.null(dim(x))) {
+        return(NULL)
+    }
+
+    observed <- unique(x[!is.na(x)])
+    if (is.character(observed)) {
+        observed <- setdiff(observed, c("-", "dc", "?"))
+    }
+    observed <- admisc::asNumeric(observed)
+    if (any(!is.finite(observed) | observed != trunc(observed))) {
+        return(NULL)
+    }
+    if (is.null(values) && !is.null(n)) {
+        values <- seq_len(n) - 1L
+    }
+    values <- c(values, observed[observed >= 0])
+    if (inherits(x, "declared")) {
+        labels <- attr(x, "labels", exact = TRUE)
+        values <- c(values, labels[is.finite(labels) & labels >= 0])
+    }
+    if (!any(values > 1)) {
+        return(NULL)
+    }
+    return(sort(unique(values)))
+}
+
+
+`sparseLevels` <- function(levels) {
+    levels[vapply(levels, function(x) {
+        length(x) > 0 && any(x != seq_along(x) - 1L)
+    }, logical(1))]
+}
+
+
+`recodeCondition` <- function(x, levels, restore = FALSE) {
+    codes <- seq_along(levels) - 1L
+    positions <- match(suppressWarnings(as.numeric(x)), if (restore) codes else levels)
+    matched <- !is.na(positions)
+    replacement <- if (restore) levels else codes
+    if (restore && is.character(x)) {
+        replacement <- sprintf("%.0f", replacement)
+    }
+    x[matched] <- replacement[positions[matched]]
+    if (!restore) {
+        attr(x, "QCA.levels") <- attr(x, "QCA.noflevels") <- NULL
+        if (inherits(x, "declared")) {
+            labels <- attr(x, "labels", exact = TRUE)
+            positions <- match(labels, levels)
+            labels[!is.na(positions)] <- codes[na.omit(positions)]
+            attr(x, "labels") <- labels
+        }
+    }
+    return(x)
+}
+
+
+`recodeLevelExpressions` <- function(x, levels, restore = FALSE) {
+    if (!length(levels) || !length(x)) {
+        return(x)
+    }
+    # Match each complete literal so A[2] never replaces the suffix of BA[2].
+    matches <- gregexpr(
+        "[^+*~(),;<>=\\[\\]{}[:space:]-][^+*~(),;<>=\\[\\]{}]*(?:\\[[^\\]]+\\]|\\{[^}]+\\})",
+        x, perl = TRUE
+    )
+    literals <- regmatches(x, matches)
+    literals <- lapply(literals, function(terms) {
+        nms <- trimws(sub("[\\[{].*$", "", terms, perl = TRUE))
+        for (i in which(is.element(nms, names(levels)))) {
+            term <- terms[i]
+            opening <- regexpr("[\\[{]", term, perl = TRUE)[1]
+            values <- levels[[nms[i]]]
+            codes <- seq_along(values) - 1L
+            original <- admisc::splitstr(substr(term, opening + 1L, nchar(term) - 1L))
+            position <- match(suppressWarnings(as.numeric(original)), if (restore) codes else values)
+            if (anyNA(position)) {
+                admisc::stopError(paste0(
+                    "Unknown category for ", nms[i], ": ",
+                    paste(original[is.na(position)], collapse = ", "), "."
+                ))
+            }
+            replacement <- if (restore) values[position] else codes[position]
+            terms[i] <- paste0(
+                substr(term, 1L, opening), paste(sprintf("%.0f", replacement), collapse = ","),
+                substr(term, nchar(term), nchar(term))
+            )
+        }
+        return(terms)
+    })
+    regmatches(x, matches) <- literals
+    return(x)
+}
+
+
 `[.QCA_cases` <- function(x, ...) {
     result <- NextMethod("[")
     if (inherits(result, "QCA_cases")) {
