@@ -75,6 +75,23 @@ The argument \bold{\code{dir.exp}} is used to specify directional expectations, 
 described by Ragin (2003). They can be specified using SOP (sum of products)
 expressions, which opens up the possibility to experiment with conjunctural
 directional expectations. "Don't care" conditions are simply left unspecified.
+For each conservative term contained in a parsimonious term, the latter's
+literals are retained. A conjunctural expectation is evaluated as a group
+against the conservative term. When the group contradicts that term, its
+eligible literals can drop together, including a literal that individually
+matches the expectation. A fully satisfied expectation protects its literals
+when it overlaps a failed group. The resulting selection term identifies the easy
+counterfactuals among the parsimonious solution's simplifying assumptions.
+
+For example, with conservative term \code{A*C*S*~I*~R}, parsimonious term
+\code{~I}, and expectations \code{A*C, S*R, ~I}, the selection term is
+\code{A*C*~I}. The group \code{A*C} matches, and the group \code{S*R}
+contradicts \code{S*~R}. With conservative term \code{~A*~B*~C},
+parsimonious term \code{~A}, and expectations \code{~A*B, ~A*C}, the
+selection term is \code{~A}, covering the remainders \code{001},
+\code{010}, and \code{011} in condition order A, B, C.
+For a multi-value condition, \code{B[1]} supports changing B from 0 to 1.
+\code{B[1,2]} also supports changing B from 0 to 2.
 
 If at least one of the conditions included in the analysis is multi-value, the
 entire \bold{\code{dir.exp}} expression should be specified in multi-value

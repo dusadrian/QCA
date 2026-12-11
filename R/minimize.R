@@ -842,7 +842,7 @@
                 colnames(ECmat) <- colnames(inputt)
             }
             else {
-                result <- .Call(
+                easy.rows <- .Call(
                     "C_getEC",
                     dir.exp,
                     c.sol$expressions,
@@ -854,10 +854,6 @@
                     PACKAGE = "QCA"
 
                 )
-                EClist <- result[[1]]
-                isols <- result[[2]]
-                intsel <- result[[3]]
-                # return(result)
             }
 
             tt.rows <- admisc::writePIs(
@@ -882,11 +878,14 @@
                         i.sol.index$solution.list[[1]] <- c.sol$solution.list[[1]][c.s]
                     }
                     else {
-                        i.sol[[index]]$EC <- EClist[[index]]
-                        i.sol[[index]]$DC <- output$SA[[p.s]][setdiff(rownames(output$SA[[p.s]]), rownames(EClist[[index]])), , drop = FALSE]
-                        # expressions <- isols[[index]]
-                        # rownames(expressions) <- admisc::writePIs(expressions, mv = mv, collapse = collapse)
-                        pos.matrix.i.sol <- unique(as.matrix(rbind(pos.matrix, EClist[[index]] + 1L)))
+                        assumptions <- output$SA[[p.s]]
+                        easy <- easy.rows[[index]]
+                        i.sol[[index]]$EC <- assumptions[easy, , drop = FALSE]
+                        difficult <- setdiff(seq_len(NROW(assumptions)), easy)
+                        i.sol[[index]]$DC <- assumptions[difficult, , drop = FALSE]
+                        pos.matrix.i.sol <- unique(as.matrix(rbind(
+                            pos.matrix, i.sol[[index]]$EC + 1L
+                        )))
                         expressions <- .Call(
                             "C_QMC",
                             pos.matrix.i.sol,

@@ -2620,467 +2620,167 @@ SEXP C_Cubes(SEXP list) {
     return(out);
 }
 
-// no other function after this line
+static Rboolean derive_selection_term(
+    const int *conservative, int nc, const int *parsimonious, int np,
+    const int *expectations, int nde, const int *width, int nconds,
+    const int *levels, int **atomic, int **allowed
+) {
+    Rboolean retain[nconds];
+    for (int c = 0; c < nconds; c++) {
+        int source = conservative[(R_xlen_t) c * nc];
+        int fixed = parsimonious[(R_xlen_t) c * np];
+        if (fixed > 0 && source != fixed) return FALSE;
+        retain[c] = fixed > 0 || atomic[c][source];
+
+        for (int v = 1; v <= levels[c]; v++) {
+            allowed[c][v] = source == 0 || v == source ||
+                (fixed == 0 && !atomic[c][source] && atomic[c][v]);
+        }
+    }
+
+    // Compare every group against the original conservative term.
+    for (int d = 0; d < nde; d++) {
+        if (width[d] < 2) continue;
+        Rboolean matches = TRUE;
+        Rboolean contrary = FALSE;
+        Rboolean possible = TRUE;
+        for (int c = 0; c < nconds; c++) {
+            int target = expectations[(R_xlen_t) c * nde + d];
+            if (target == 0) continue;
+            int fixed = parsimonious[(R_xlen_t) c * np];
+            int source = conservative[(R_xlen_t) c * nc];
+            if (fixed > 0 && fixed != target) {
+                possible = FALSE;
+                break;
+            }
+            if (source != target) {
+                matches = FALSE;
+                if (source > 0) contrary = TRUE;
+            }
+        }
+        if (!possible) continue;
+        if (matches) {
+            for (int c = 0; c < nconds; c++) {
+                if (expectations[(R_xlen_t) c * nde + d] > 0) retain[c] = TRUE;
+            }
+        }
+        if (!contrary) continue;
+
+        for (int c = 0; c < nconds; c++) {
+            int target = expectations[(R_xlen_t) c * nde + d];
+            int source = conservative[(R_xlen_t) c * nc];
+            if (target == 0 || source == 0 || parsimonious[(R_xlen_t) c * np] > 0) continue;
+            if (source == target) {
+                // Even a matching member drops when its conjunction fails.
+                for (int v = 1; v <= levels[c]; v++) allowed[c][v] = TRUE;
+            }
+            else {
+                allowed[c][target] = TRUE;
+            }
+        }
+    }
+    // A satisfied expectation protects its literals even when another group fails.
+    for (int c = 0; c < nconds; c++) {
+        if (retain[c]) {
+            int source = conservative[(R_xlen_t) c * nc];
+            for (int v = 1; v <= levels[c]; v++) allowed[c][v] = v == source;
+        }
+    }
+    return TRUE;
+}
+
 // C_getEC has to always be the LAST function for bwc()
 SEXP C_getEC(SEXP dem, SEXP cexpr, SEXP csolm, SEXP pexpr, SEXP psolm, SEXP SA, SEXP noflevels) {
+    int nconds = ncols(dem);
+    int nde = nrows(dem);
+    int *expectations = INTEGER(dem);
+    int *atomic[nconds];
+    int *allowed[nconds];
+    int width[nde];
+    if (length(noflevels) != nconds || ncols(cexpr) != nconds || ncols(pexpr) != nconds) {
+        error("Inconsistent condition columns in C_getEC().");
+    }
 
-    /*
-    dem = directional expectations matrix
-    cexpr = conservative solution expressions
-    csolm = conservative solution matrix
-    pexpr = parsimonious solution expressions
-    psolm = parsimonious solution matrix
-    SA = simplifying assumptions
-    */
-
-    SEXP usage = PROTECT(allocVector(VECSXP, 8));
-
-    int *p_dem   = INTEGER(dem);
-    int *p_cexpr = INTEGER(cexpr);
-    int *p_csolm = INTEGER(csolm);
-    int *p_pexpr = INTEGER(pexpr);
-    int *p_psolm = INTEGER(psolm);
-
-    int ncols_dem   = ncols(dem);
-    int nrows_dem   = nrows(dem);
-    int nrows_cexpr = nrows(cexpr);
-    int ncols_csolm = ncols(csolm);
-    int nrows_csolm = nrows(csolm);
-    int nrows_pexpr = nrows(pexpr);
-    int ncols_psolm = ncols(psolm);
-    int nrows_psolm = nrows(psolm);
-
-    int rowsums[nrows_dem];
-    int idecount = 0;
-    int cdecount = 0;
-
-
-    /*
-    This code makes a count on how many DEs are on each row of the DE matrix.
-    If a single DE, it is an individual IDE, and if multiple DEs on a row, it is a conjunctural CDE
-    */
-    for (int r = 0; r < nrows_dem; r++) {
-        rowsums[r] = 0;
-        for (int c = 0; c < ncols_dem; c++) {
-            // Rprintf("%d ", 1*(p_dem[c * nrows_dem + r] > 0));
-            if (p_dem[c * nrows_dem + r] > 0) {
-                rowsums[r] += 1;
+    for (int c = 0; c < nconds; c++) {
+        int levels = INTEGER(noflevels)[c] + 1;
+        atomic[c] = (int *) R_alloc(levels, sizeof(int));
+        Memzero(atomic[c], levels);
+        allowed[c] = (int *) R_alloc(levels, sizeof(int));
+    }
+    for (int d = 0; d < nde; d++) {
+        width[d] = 0;
+        int condition = 0;
+        for (int c = 0; c < nconds; c++) {
+            int target = expectations[(R_xlen_t) c * nde + d];
+            if (target > INTEGER(noflevels)[c]) {
+                error("Directional expectation outside the condition levels.");
+            }
+            if (target > 0) {
+                width[d]++;
+                condition = c;
             }
         }
-
-        if (rowsums[r] == 1) {
-            idecount += 1;
-        } else if (rowsums[r] > 1) {
-            cdecount += 1;
-        }
-        // Rprintf("\n");
-    }
-
-
-    /*
-    Using the information above, create and store the row indices for the IDEs and CDEs
-    */
-    SEXP iderows, cderows;
-    SET_VECTOR_ELT(usage, 1, iderows = allocVector(INTSXP, idecount));
-    int *p_iderows = INTEGER(iderows);
-    SET_VECTOR_ELT(usage, 2, cderows = allocVector(INTSXP, cdecount));
-    int *p_cderows = INTEGER(cderows);
-
-    for (int i = 0; i < idecount; i++) {
-        p_iderows[i] = 0; // initializing just to avoid a segmentation fault
-    }
-
-    for (int i = 0; i < cdecount; i++) {
-        p_cderows[i] = 0; // initializing just to avoid a segmentation fault
-    }
-
-    int ipos = 0, cpos = 0;
-    for (int r = 0; r < nrows_dem; r++) {
-        if (rowsums[r] == 1) {
-            p_iderows[ipos] = r;
-            ipos++;
-        } else if (rowsums[r] > 1) {
-            p_cderows[cpos] = r;
-            cpos++;
+        if (width[d] == 1) {
+            int target = expectations[condition * nde + d];
+            atomic[condition][target] = TRUE;
         }
     }
 
-    /*
-    When searching directional expectations to form the dir.exp.matrix as in R,
-    this information should be enough. In R, I had a list, but here I will check
-    which values are greater than zero on all idecount rows
-    (the DE matrix is specified in implicants form)
+    int nc = nrows(cexpr);
+    int np = nrows(pexpr);
+    int cterms = nrows(csolm);
+    int pterms = nrows(psolm);
+    int ncsol = ncols(csolm);
+    int npsol = ncols(psolm);
+    SEXP output = PROTECT(allocVector(VECSXP, (R_xlen_t) ncsol * npsol));
+    for (int ps = 0; ps < npsol; ps++) {
+        SEXP assumptions = VECTOR_ELT(SA, ps);
+        int nr = Rf_isNull(assumptions) ? 0 : nrows(assumptions);
+        for (int cs = 0; cs < ncsol; cs++) {
+            SEXP selected = PROTECT(allocVector(INTSXP, nr));
+            int *easy = INTEGER(selected);
+            Memzero(easy, nr);
+            int count = 0;
+            for (int i = 0; i < cterms && count < nr; i++) {
+                int ci = INTEGER(csolm)[(R_xlen_t) cs * cterms + i];
+                if (ci == 0) continue;
+                for (int j = 0; j < pterms && count < nr; j++) {
+                    int pi = INTEGER(psolm)[(R_xlen_t) ps * pterms + j];
+                    if (pi == 0) continue;
+                    if (!derive_selection_term(
+                        INTEGER(cexpr) + ci - 1, nc, INTEGER(pexpr) + pi - 1, np,
+                        expectations, nde, width, nconds, INTEGER(noflevels), atomic, allowed
+                    )) continue;
 
-    Same for the cdecount rows, where the CDE row indices are stored in p_cderows,
-    but here we do _not_ need to check for multiple values, as simplify() and
-    translate() already put all combinations on different rows
-    Something like: simplify("A{1} + B{0}C{1,2}") is "A{1} + B{0}*C{1} + B{0}*C{2}"
-    */
-    
-    SEXP tempmat;
-    int *p_tempmat;
-    int *p_intseltemp;
-
-    SEXP output = PROTECT(allocVector(VECSXP, 3));
-    SEXP EClist = PROTECT(allocVector(VECSXP, ncols_csolm * ncols_psolm));
-    SEXP primes = PROTECT(allocVector(VECSXP, ncols_csolm * ncols_psolm));
-    SEXP intsel = PROTECT(allocVector(VECSXP, ncols_csolm * ncols_psolm));
-
-    int comp[ncols_dem];
-    int pars[ncols_dem];
-    int res[ncols_dem];
-
-    SEXP sap; // Simplifying Assumptions from the Parsimonious solution
-    int *p_sap;
-
-    int tempcount = 0;
-    int ECpos = 0;
-
-    for (int csol = 0; csol < ncols_csolm; csol++) { //for (c.s in seq(ncol(c.sol$sol.matrix))) {
-        /*
-        Since the solution matrix can have different solution lengths (due to all.sol = TRUE)
-        we have to check how many PIs are there in the current solution (current column from the csolm)
-        */
-        int csolcount = 0;
-        for (int r = 0; r < nrows_csolm; r++) {
-            if (p_csolm[csol * nrows_csolm + r] > 0) {
-                csolcount++;
+                    for (int r = 0; r < nr; r++) {
+                        if ((r & 4095) == 0) R_CheckUserInterrupt();
+                        if (easy[r]) continue;
+                        int c = 0;
+                        while (c < nconds) {
+                            int level = INTEGER(assumptions)[(R_xlen_t) c * nr + r] + 1;
+                            if (!allowed[c][level]) break;
+                            c++;
+                        }
+                        if (c == nconds) {
+                            easy[r] = TRUE;
+                            count++;
+                        }
+                    }
+                }
             }
+
+            SEXP rows = PROTECT(allocVector(INTSXP, count));
+            int pos = 0;
+            for (int r = 0; r < nr; r++) {
+                if (easy[r]) INTEGER(rows)[pos++] = r + 1;
+            }
+            SET_VECTOR_ELT(output, (R_xlen_t) cs * npsol + ps, rows);
+            UNPROTECT(2);
         }
+    }
 
-
-        for (int psol = 0; psol < ncols_psolm; psol++) { //for (p.s in seq(ncol(p.sol$sol.matrix))) {
-
-            // same as above
-            int psolcount = 0;
-            for (int r = 0; r < nrows_psolm; r++) {
-                if (p_psolm[psol * nrows_psolm + r] > 0) {
-                    psolcount++;
-                }
-            }
-
-            SET_VECTOR_ELT(usage, 6, tempmat = allocMatrix(INTSXP, ncols_dem, csolcount * psolcount));
-            p_tempmat = INTEGER(tempmat);
-            tempcount = 0;
-
-            SET_VECTOR_ELT(usage, 3, sap = VECTOR_ELT(SA, psol));
-            p_sap = INTEGER(sap);
-            int nrows_sap = nrows(sap);
-
-            Rboolean ecs[nrows_sap];
-            for (int r = 0; r < nrows_sap; r++) {
-                ecs[r] = FALSE;
-            }
-
-            Rboolean subset[csolcount];
-
-            for (int ics = 0; ics < csolcount; ics++) {
-                subset[ics] = FALSE; // assume it is not a subset
-
-                // Rprintf("comp:\n");
-                for (int c = 0; c < ncols_dem; c++) {
-                    comp[c] = p_cexpr[c * nrows_cexpr + p_csolm[csol * nrows_csolm + ics] - 1];
-                    // Rprintf("%d ", comp[c]);
-                }
-                // Rprintf("\n");
-
-                // Rprintf("pars:\n");
-                for (int ips = 0; ips < psolcount; ips++) {
-                    Rboolean allequal = TRUE;
-                    Rboolean parsgz[ncols_dem]; // PS terms greater than zero
-                    Rboolean compgz[ncols_dem]; // CS terms greater than zero, plays the role of <notequals> in R
-
-                    int c = 0;
-                    while (allequal && c < ncols_dem) {
-                        pars[c] = p_pexpr[c * nrows_pexpr + p_psolm[psol * nrows_psolm + ips] - 1];
-                        // Rprintf("%d ", pars[c]);
-                        parsgz[c] = pars[c] > 0;
-                        compgz[c] = comp[c] > 0 && !parsgz[c]; // when pars[c] is zero, comp[c] can be a <notequal in R>
-                        if (parsgz[c]) {
-                            allequal = pars[c] == comp[c];
-                        }
-                        c++;
-                    }
-
-                    // Rprintf("\nallequal: %d\n", allequal * 1);
-
-                    if (allequal) { // if (all(comp[pars > 0] == pars[pars > 0]))
-
-                        subset[ics] = TRUE;
-
-                        if (idecount > 0) { // Individual Directional Expectations
-
-                            for (int c = 0; c < ncols_dem; c++) {
-                                res[c] = comp[c]; // assume no EC will be found
-                                if (compgz[c]) {
-                                    // only for those conditions which are <not> part of the subset relation
-                                    Rboolean dontcare = TRUE;
-                                    Rboolean defound = FALSE;
-
-                                    for (int r = 0; r < idecount; r++) {
-                                        int inde = p_dem[c * nrows_dem + p_iderows[r]];
-                                        if (inde > 0) {
-                                            dontcare = FALSE;
-                                            if (inde == comp[c]) {
-                                                defound = TRUE;
-                                            }
-                                        }
-                                    }
-
-                                    if (!dontcare && !defound) {
-                                        // there <is> a DE for that condition, and it is <not> equal to the value from the complex term
-                                        res[c] = 0;
-                                    }
-                                }
-                            }
-                        }
-
-                        if (cdecount > 0) { // Conjunctural Directional Expectations
-
-                            for (int r = 0; r < cdecount; r++) {
-                                Rboolean allcde = TRUE;
-
-                                for (int c = 0; c < ncols_dem; c++) {
-                                    res[c] = comp[c];
-                                    if (compgz[c]) { // which means pars[c] is equal to 0
-                                        int inde = p_dem[c * nrows_dem + p_cderows[r]];
-                                        if (inde > 0) {
-                                            allcde = allcde && inde == comp[c];
-                                        }
-                                    }
-                                }
-
-                                if (!allcde) {
-                                    for (int c = 0; c < ncols_dem; c++) {
-                                        if (compgz[c] && p_dem[c * nrows_dem + p_cderows[r]] > 0) {
-                                            res[c] = 0;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-
-                        for (int r = 0; r < ncols_dem; r++) { // populate the intermediate selection terms (res)
-                            p_tempmat[tempcount * ncols_dem + r] = res[r];
-                        }
-
-                        tempcount++;
-
-                        for (int r = 0; r < nrows_sap; r++) {
-                            if (!ecs[r]) {
-                                Rboolean equal = TRUE;
-                                int c = 0;
-                                while (equal && c < ncols_dem) {
-                                    equal = (res[c] > 0) ? p_sap[c * nrows_sap + r] + 1 == res[c] : TRUE;
-                                    c++;
-                                }
-                                ecs[r] = equal;
-                            }
-                        }
-                    }
-                } // end comparing the CS terms with all PS terms
-            } // end comparing the CS terms
-
-
-            // Rprintf("EC: \n");
-            // for (int r = 0; r < nrows_sap; r++) {
-            //     if (ecs[r]) {
-            //         for (int c = 0; c < ncols_dem; c++) {
-            //             Rprintf("%d ", p_sap[c * nrows_sap + r]);
-            //         }
-            //         Rprintf("\n");
-            //     }
-            // }
-            // Rprintf("\n");
-
-
-            int ECrows = 0;
-            for (int r = 0; r < nrows_sap; r++) {
-                ECrows += ecs[r] * 1;
-            }
-
-
-            // Rprintf("ECrows: %d\n", ECrows);
-            int countnot = 0; // count the CS terms that are not subsets of any PS terms
-            for (int c = 0; c < csolcount; c++) {
-                if (!subset[c]) {
-                    countnot++;
-                }
-            }
-
-            SEXP intseltemp;
-            int totalrows = tempcount + countnot;
-            // Rprintf("totalrows (%d) =  tempcount(%d) + countnot (%d)\n", totalrows, tempcount, countnot);
-            SET_VECTOR_ELT(usage, 7, intseltemp = allocMatrix(INTSXP, totalrows, ncols_dem));
-            // SET_VECTOR_ELT(intsel, ECpos, intseltemp = allocMatrix(INTSXP, totalrows, ncols_dem));
-            p_intseltemp = INTEGER(intseltemp);
-            Memzero(p_intseltemp, totalrows * ncols_dem);
-
-            for (int c = 0; c < tempcount; c++) {
-                for (int r = 0; r < ncols_dem; r++) {
-                    // transpose the tempmat matrix
-                    p_intseltemp[r * totalrows + c] = p_tempmat[c * ncols_dem + r];
-                }
-            }
-
-            // for (int c = 0; c < csolcount; c++) {
-            //     Rprintf("%d ", subset[c]*1);
-            // }
-            // Rprintf("\n");
-            // Rf_PrintValue(csolm);
-            // Rf_PrintValue(cexpr);
-
-            // comp[c] = p_cexpr[c * nrows_cexpr + p_csolm[csol * nrows_csolm + ics] - 1];
-
-            // Rf_PrintValue(intseltemp);
-
-            if (countnot > 0) { // add those expressions from the conservative solutions that no PS term is a superset for
-                for (int r = 0; r < csolcount; r++) {
-                    if (!subset[r]) {
-                        for (int c = 0; c < ncols_dem; c++) {
-                            p_intseltemp[c * totalrows + tempcount] = p_cexpr[c * nrows_cexpr + p_csolm[csol * nrows_csolm + r] - 1];
-                        }
-                        tempcount++;
-                    }
-                }
-            }
-
-            SEXP dim_names;
-
-            // if (csol == ncols_csolm - 1 && psol == ncols_psolm - 1) {
-            //     Rf_PrintValue(intseltemp);
-            // }
-
-
-            SEXP pi;
-            SEXP intselmat;
-            SEXP partial;
-            SET_VECTOR_ELT(usage, 4, partial = allocVector(LGLSXP, 1));
-            LOGICAL(partial)[0] = FALSE;
-            SET_VECTOR_ELT(intsel, ECpos, intselmat = intseltemp);
-            SET_VECTOR_ELT(primes, ECpos, pi = C_simplify(intseltemp, noflevels, partial));
-
-            /*
-            ---------------------------------------------------------------------------------
-            // this was supposed to eliminate any PI that is not a subset of the
-            // intermediate solution terms... but it doesn't work because the
-            // later PI chart (against the minterms) cannot always be solved
-
-            int *p_pi = INTEGER(pi);
-
-            int pin  = nrows(pi);
-            Rboolean subsetpi[pin];
-            for (int i = 0; i < pin; i++){
-                subsetpi[i] = FALSE;
-            }
-            int sumset = 0;
-
-            int i = 0;
-            while (i < pin && !subsetpi[i]) {
-
-                for (int j = 0; j < totalrows; j++) {
-                    Rboolean allequal = TRUE;
-
-                    int c = 0;
-                    while (allequal && c < ncols_dem) {
-
-                        // here, comp will play the role of the pi
-                        // and pars will play the role of the intermediate selection terms
-
-                        pars[c] = p_intseltemp[c * totalrows + j];
-
-                        if (pars[c] > 0) {
-                            allequal = pars[c] == p_pi[c * pin + i];
-                        }
-                        c++;
-                    }
-
-                    if (allequal) {
-                        subsetpi[i] = TRUE;
-                        sumset++;
-                    }
-                }
-
-                i++;
-            }
-
-            if (sumset < pin) {
-                SEXP tempcopy;
-                SET_VECTOR_ELT(usage, 4, tempcopy = allocMatrix(INTSXP, sumset, ncols_dem));
-                int *p_tempcopy = INTEGER(tempcopy);
-                int pos = 0;
-                for (int r = 0; r < pin; r++) {
-                    if (subsetpi[r]) {
-                        for (int c = 0; c < ncols_dem; c++) {
-                            p_tempcopy[c * sumset + pos] = p_pi[c * pin + r];
-                        }
-                        pos++;
-                    }
-                }
-                SET_VECTOR_ELT(primes, ECpos, pi = tempcopy);
-            }
-            ---------------------------------------------------------------------------------
-            */
-
-
-            // SET_VECTOR_ELT(intsel, ECpos, pi = intseltemp);
-            SET_VECTOR_ELT(usage, 0, dim_names = allocVector(VECSXP, 2));
-            if (hasColnames(cexpr)) {
-                SET_VECTOR_ELT(dim_names, 1, VECTOR_ELT(getAttrib(cexpr, R_DimNamesSymbol), 1));
-            }
-            setAttrib(pi, R_DimNamesSymbol, dim_names);
-            setAttrib(intselmat, R_DimNamesSymbol, dim_names);
-
-            SEXP ec;
-            SET_VECTOR_ELT(EClist, ECpos, ec = allocMatrix(INTSXP, ECrows, ncols_dem));
-            int *p_ec = INTEGER(ec);
-
-            SEXP sapnms;
-            SET_VECTOR_ELT(usage, 4, sapnms = VECTOR_ELT(getAttrib(sap, R_DimNamesSymbol), 0));
-
-
-            SEXP rownms;
-            SET_VECTOR_ELT(usage, 5, rownms = allocVector(STRSXP, ECrows));
-
-            SET_VECTOR_ELT(usage, 0, dim_names = allocVector(VECSXP, 2));
-
-            int ecr = 0;
-            // Rprintf("r: ");
-            for (int r = 0; r < nrows_sap; r++) {
-                if (ecs[r]) {
-                    // Rprintf("%d, ", r + 1);
-                    for (int c = 0; c < ncols_dem; c++) {
-                        p_ec[c * ECrows + ecr] = p_sap[c * nrows_sap + r];
-                    }
-                    SET_STRING_ELT(rownms, ecr, STRING_ELT(sapnms, r));
-                    ecr++;
-                }
-            }
-
-
-            // Rprintf("\n");
-
-            if (ecr > 0) {
-                SET_VECTOR_ELT(dim_names, 0, duplicate(rownms));
-                if (hasColnames(cexpr)) {
-                    SET_VECTOR_ELT(dim_names, 1, VECTOR_ELT(getAttrib(cexpr, R_DimNamesSymbol), 1));
-                }
-                setAttrib(ec, R_DimNamesSymbol, dim_names);
-            }
-
-            ECpos++;
-
-        } // end of psol (p.s)
-    } // end of csol (c.s)
-
-    SET_VECTOR_ELT(output, 0, EClist);
-    SET_VECTOR_ELT(output, 1, primes);
-    SET_VECTOR_ELT(output, 2, intsel);
-
-    UNPROTECT(5);
+    UNPROTECT(1);
     return(output);
-    // return(R_NilValue);
 }
 
 // no other function after this line
