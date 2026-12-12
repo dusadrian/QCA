@@ -105,7 +105,7 @@ NsatStatus qca_check_smaller_model(QcaCertification *table, int incumbent)
         const uint64_t weighted_cap = UINT64_C(8000000);
         NsatLimits pricing = limits;
         pricing.work = left / 2 < weighted_cap ? left / 2 : weighted_cap;
-        IpcWeightedCoverResult weighted = ipc_weighted_cover_seed_then_reprice(
+        IpcWeightedCoverResult weighted = ipc_weighted_cover_reprice(
             &query, 1, pricing, 4, 256);
         if (weighted.status != NSAT_ERROR) {
             const bool checked = weighted.check_status == NSAT_UNSAT;

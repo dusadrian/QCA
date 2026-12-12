@@ -6,6 +6,7 @@
 
 typedef struct {
     int lower, terms;
+    int lower_target; /* First tighter probe, zero if unused. */
     int *cover; /* Transposed. The caller frees it. */
     bool supported;
     NsatStatus status;
@@ -26,7 +27,7 @@ typedef struct {
 IpcWeightedCoverResult ipc_weighted_cover(const NsatCoverInput *input, int lower,
                                           NsatLimits limits);
 
-/* Experimental per-node pricing. The ordinary entry point keeps root weights. */
+/* Re-price search nodes starting with the first decision. */
 IpcWeightedCoverResult ipc_weighted_cover_reprice(const NsatCoverInput *input,
                                                   int lower, NsatLimits limits,
                                                   size_t min_branches, unsigned pivots);

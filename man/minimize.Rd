@@ -164,7 +164,14 @@ With the default \bold{\code{all.sol = FALSE}} and \bold{\code{first.min = FALSE
 CCubes returns the models tied for the smallest number of terms. On a binary
 point table, it may stop generating PIs once it proves both the minimum size
 and that every model of that size can be built from the PIs already found.
-The returned PI chart can then omit terms used only in larger models.
+If the minimum stays unchanged across two levels, a bounded implicit
+prime search can jump to longer terms. It finds the positive configurations
+left uncovered by the other terms of each minimum cover and generates the
+prime implicants that can cover them. Distinct terms with identical coverage
+remain eligible. The search also checks for a one-term solution when an
+empty level precedes the first cover. These shortcuts apply to unrestricted
+binary searches with \code{row.dom = FALSE} and \code{max.comb = 0}.
+The returned PI chart can omit terms used only in larger models.
 With \bold{\code{all.sol = TRUE}}, the search also includes larger irredundant
 models. A proof of the minimum alone cannot stop PI generation in this mode.
 If a completeness check is inconclusive, generation continues within the

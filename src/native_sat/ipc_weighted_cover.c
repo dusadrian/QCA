@@ -20,6 +20,10 @@ typedef struct {
     uint64_t *diff, *columns;
     size_t capacity, input_words, row_words, mask_words;
     uint64_t (*weight_bytes)[256];
+    IpcWeightHint *hint_entries;
+    uint64_t *hint_weights;
+    size_t hint_count;
+    bool collect_hints;
     NsatLimits caller_limits;
     uint64_t probe_work, next_probe, progress, checkpoint_progress, extensions;
 } WeightedCover;
@@ -216,6 +220,17 @@ done:
     return complete;
 }
 
+enum { ROOT_PRICING_PASSES = 1024, ROOT_PRICING_WINDOW = 256 };
+
+static uint64_t work_remaining(const NsatBudget *budget) {
+    uint64_t remaining = (budget->limits.work ? budget->limits.work : UINT64_MAX)
+        - budget->stats.work;
+    const NsatResources *shared = budget->limits.shared;
+    if (shared && shared->work_limit && shared->work_limit - shared->work < remaining)
+        remaining = shared->work_limit - shared->work;
+    return remaining;
+}
+
 static const double pivot_tolerance = 1e-9;
 
 typedef struct {
@@ -281,7 +296,7 @@ static void free_basis(NsatBudget *budget, PricingBasis basis)
 
 /* The complete family is available for the integer search. The revised
  * simplex proposes weights only. Every bound below uses integer arithmetic. */
-static bool price_weights(WeightedCover *w, uint64_t *weights, PricingBasis *saved)
+static bool price_weights(WeightedCover *w, uint64_t *weights, PricingBasis *saved, bool extend)
 {
     size_t rows = w->input->positives;
     PricingBasis basis = {.rows = rows, .stride = rows};
@@ -300,8 +315,26 @@ static bool price_weights(WeightedCover *w, uint64_t *weights, PricingBasis *sav
         weights[r] = 1;
     }
 
-    double best = 0;
-    for (unsigned pass = 0; pass < 1024; ++pass) {
+    double best = 0, previous_window = 0;
+    uint64_t extension_end = 0;
+    uint64_t pass_work = 2 * (uint64_t)rows * rows + w->result.maximal * w->mask_words;
+    for (unsigned pass = 0;; ++pass) {
+        if (pass % ROOT_PRICING_WINDOW == 0) {
+            if (pass >= ROOT_PRICING_PASSES) {
+                /* Start another window only while the proposed dual bound
+                 * improves. Leave room to search and check the result. */
+                if (!extend || best - previous_window <= pivot_tolerance ||
+                    best > (double)(w->input->target - 1)) break;
+                if (pass == ROOT_PRICING_PASSES) {
+                    uint64_t extra = work_remaining(&w->budget) / 4;
+                    const uint64_t cap = UINT64_C(64000000);
+                    extension_end = w->budget.stats.work + (extra < cap ? extra : cap);
+                }
+            }
+            previous_window = best;
+        }
+        if (pass >= ROOT_PRICING_PASSES &&
+            pass_work > extension_end - w->budget.stats.work) break;
         if (!nsat_work(&w->budget, (uint64_t)rows * rows)) break;
         memset(prices, 0, rows * sizeof(*prices));
         for (size_t b = 0; b < rows; ++b) {
@@ -428,6 +461,18 @@ typedef struct {
 static bool allocate_repricing(WeightedCover *w, Repricing *pricing, size_t levels)
 {
     size_t rows = w->input->positives;
+    size_t available = nsat_memory_available(&w->budget);
+    size_t positions = rows * sizeof(size_t);
+    size_t bytes_per_cell = rows * sizeof(double) + sizeof(double) + sizeof(bool)
+        + sizeof(size_t) + sizeof(uint64_t);
+    if (positions > available || levels > (available - positions) / bytes_per_cell / rows) {
+        /* The fixed chart has a separate worker allocation policy. */
+        if (!w->input->on) return nsat_stop(&w->budget, NSAT_UNKNOWN, NSAT_STOP_MEMORY);
+        free_basis(&w->budget, pricing->root);
+        pricing->root = (PricingBasis){0};
+        pricing->pivots = 0;
+        return true;
+    }
     pricing->levels = levels;
     if (!nsat_mul(rows, rows, &pricing->square))
         return nsat_stop(&w->budget, NSAT_ERROR, NSAT_STOP_INPUT);
@@ -589,6 +634,46 @@ done:
     return best > 0 ? weights : NULL;
 }
 
+static bool prepare_hints(WeightedCover *w) {
+    size_t rows = w->input->positives;
+    size_t entries_bytes = IPC_WEIGHT_HINT_BUCKETS * sizeof(*w->hint_entries);
+    size_t weights_bytes = (IPC_WEIGHT_HINT_BUCKETS / 2) * rows * sizeof(*w->hint_weights);
+    if (entries_bytes + weights_bytes > nsat_memory_available(&w->budget) ||
+        entries_bytes + rows + 1 >= work_remaining(&w->budget)) return true;
+
+    w->hint_entries = nsat_alloc(&w->budget, 1, entries_bytes);
+    w->hint_weights = nsat_alloc(&w->budget, 1, weights_bytes);
+    if (!w->hint_entries || !w->hint_weights) return false;
+    return nsat_copy(&w->budget, w->hint_entries, NULL, entries_bytes);
+}
+
+static bool record_hint(WeightedCover *w, uint64_t residual, int slots, const uint64_t *local) {
+    /* Only collect for point-table verification, and only after the search
+     * and repricing workspaces have been allocated. */
+    if (!w->collect_hints || w->mask_words != 1 ||
+        w->hint_count >= IPC_WEIGHT_HINT_BUCKETS / 2) return true;
+    if (!w->hint_entries && !prepare_hints(w)) return false;
+    if (!w->hint_entries) return true;
+    if (work_remaining(&w->budget) <= w->input->positives + IPC_WEIGHT_HINT_BUCKETS / 2 + 1)
+        return true;
+    size_t bucket = ipc_weight_hint_bucket(residual, slots);
+    while (w->hint_entries[bucket].index) {
+        if (!nsat_work(&w->budget, 1)) return false;
+        if (w->hint_entries[bucket].residual == residual && w->hint_entries[bucket].slots == slots) {
+            return true;
+        }
+        bucket = (bucket + 1) & (IPC_WEIGHT_HINT_BUCKETS - 1);
+    }
+    size_t rows = w->input->positives;
+    if (!nsat_work(&w->budget, rows + 1)) return false;
+    uint64_t *out = w->hint_weights + w->hint_count * rows;
+    for (size_t r = 0; r < rows; ++r)
+        out[r] = (residual & row_bit((unsigned)r)) ? local[r] : 0;
+    w->hint_entries[bucket] = (IpcWeightHint){.residual = residual,
+        .slots = slots, .index = ++w->hint_count};
+    return true;
+}
+
 /* Every cube of a k-cube completion must cover at least W-(k-1)U. */
 static bool filter_choices(WeightedCover *w, const uint64_t *remaining, int slots,
                            size_t *child, size_t count, SearchFrame *frame, size_t *frequency,
@@ -660,6 +745,7 @@ static NsatStatus prepare_search(WeightedCover *w, const uint64_t *remaining, in
         depth, slots);
     if (w->budget.status != NSAT_OK) return w->budget.status;
     if (!local) return NSAT_OK;
+    if (!record_hint(w, *remaining, slots, local)) return w->budget.status;
     uint64_t local_total = weight(w, remaining, remaining, local), local_maximum = 0;
     for (size_t c = 0; c < frame->count; ++c) {
         if (!nsat_work(&w->budget, w->mask_words)) return w->budget.status;
@@ -1101,27 +1187,46 @@ static int *materialize(WeightedCover *w, const size_t *chosen, int terms)
     return cover;
 }
 
+/* Keep every checked bound even if a later, stronger claim runs out of
+ * work. Both search and independent verification share QCA's allowance. */
 static void verify_bound(WeightedCover *w, const uint64_t *weights,
-                         uint64_t maximum, int lower)
-{
-    if (w->result.lower == lower) return;
+                         uint64_t maximum, int proposed) {
+    if (proposed <= w->result.lower) return;
     NsatLimits limits = w->budget.limits;
+    NsatStats check = {0};
     NsatStatus status = NSAT_UNKNOWN;
-    if (limits.work && w->budget.stats.work >= limits.work) {
-        w->result.check.stop = NSAT_STOP_WORK;
-    } else if (limits.memory_bytes && w->budget.stats.memory_bytes >= limits.memory_bytes) {
-        w->result.check.stop = NSAT_STOP_MEMORY;
+    if (!work_remaining(&w->budget)) {
+        check.stop = NSAT_STOP_WORK;
+    } else if (!nsat_memory_available(&w->budget)) {
+        check.stop = NSAT_STOP_MEMORY;
     } else {
         if (limits.work) limits.work -= w->budget.stats.work;
         if (limits.memory_bytes) limits.memory_bytes -= w->budget.stats.memory_bytes;
-        status = ipc_verify_weighted_bound(w->input, weights, w->input->positives,
-            maximum, w->result.lower, limits, &w->result.check);
+        IpcWeightHints hints = {.entries = w->hint_entries, .weights = w->hint_weights,
+            .count = w->hint_count, .rows = w->input->positives};
+        status = ipc_verify_weighted_hint_bound(w->input, weights, w->input->positives,
+            maximum, proposed, limits, &check, hints.count ? &hints : NULL);
     }
-    w->result.check_status = status;
-    if (status == NSAT_UNSAT) return;
-    w->result.lower = lower;
-    w->result.status = status;
-    w->result.stop = w->result.check.stop;
+    w->budget.stats.work += check.work;
+    w->result.check.work += check.work;
+    if (check.peak_memory_bytes > w->result.check.peak_memory_bytes)
+        w->result.check.peak_memory_bytes = check.peak_memory_bytes;
+    w->result.check.stop = check.stop;
+    if (status == NSAT_UNSAT) {
+        w->result.lower = proposed;
+        w->result.check_status = NSAT_UNSAT;
+    } else {
+        if (w->result.check_status != NSAT_UNSAT) w->result.check_status = status;
+        nsat_stop(&w->budget, status, check.stop);
+    }
+}
+
+/* Give the first, tighter target a work slice while keeping a common
+ * deadline and leaving work available for the incumbent-minus-one search. */
+static uint64_t lower_probe_work(const NsatBudget *budget) {
+    uint64_t half = work_remaining(budget) / 2;
+    const uint64_t cap = UINT64_C(128000000);
+    return half < cap ? half : cap;
 }
 
 static IpcWeightedCoverResult weighted_cover(const NsatCoverInput *q, int lower,
@@ -1135,9 +1240,11 @@ static IpcWeightedCoverResult weighted_cover(const NsatCoverInput *q, int lower,
         lower < 1 || q->target <= (size_t)lower || q->target > q->positives)
         return w.result;
     w.result.supported = true;
+    w.collect_hints = pivots && min_branches;
     size_t *order = NULL, *scratch = NULL, *frequency = NULL, *chosen = NULL;
     uint64_t *remaining = NULL, *weights = NULL;
     uint64_t maximum = 0;
+    int final_bound = lower;
     SearchFrame *frames = NULL;
     Repricing pricing = {.min_branches = min_branches, .pivots = min_branches ? pivots : 0};
     Repricing fixed = {0};
@@ -1163,7 +1270,7 @@ static IpcWeightedCoverResult weighted_cover(const NsatCoverInput *q, int lower,
     if (!weights || !w.weight_bytes ||
         !nsat_copy(&w.budget, weights + q->positives, NULL,
                    (padded_rows - q->positives) * sizeof(*weights))) goto done;
-    if (!price_weights(&w, weights, pricing.pivots ? &pricing.root : NULL)) goto done;
+    if (!price_weights(&w, weights, pricing.pivots ? &pricing.root : NULL, true)) goto done;
     uint64_t total = 0;
     for (size_t byte = 0; byte < w.mask_words * 8; ++byte) {
         if (!nsat_work(&w.budget, 256)) goto done;
@@ -1187,7 +1294,8 @@ static IpcWeightedCoverResult weighted_cover(const NsatCoverInput *q, int lower,
             nsat_stop(&w.budget, NSAT_ERROR, NSAT_STOP_PROOF);
             goto done;
         }
-        if ((int)bound > w.result.lower) w.result.lower = (int)bound;
+        verify_bound(&w, weights, maximum, (int)bound);
+        if (w.budget.status != NSAT_OK) goto done;
     }
     if (w.result.lower < incumbent) {
         order = nsat_alloc(&w.budget, w.result.maximal, sizeof(*order));
@@ -1200,18 +1308,43 @@ static IpcWeightedCoverResult weighted_cover(const NsatCoverInput *q, int lower,
             !order_columns(&w, order)) goto done;
     }
     while (w.result.lower < incumbent) {
-        Repricing *active = seed_first && !w.result.first_terms ? &fixed : &pricing;
+        uint64_t probe = !w.result.lower_target && incumbent - w.result.lower > 1
+            ? lower_probe_work(&w.budget) : 0;
+        /* Give freshly strengthened root weights the short refutation
+         * probe without spending its slice on more simplex pivots. */
+        bool use_root = (probe && w.result.pivots > ROOT_PRICING_PASSES) ||
+            (seed_first && !w.result.first_terms);
+        Repricing *active = use_root ? &fixed : &pricing;
         if (active->pivots && incumbent > 2 && !active->levels &&
             !allocate_repricing(&w, active, (size_t)incumbent - 2)) break;
+        int target = probe ? w.result.lower : incumbent - 1;
+        uint64_t saved_work_limit = w.budget.limits.work;
+        NsatStopReason saved_stop = limits.shared ? limits.shared->stop : NSAT_STOP_NONE;
+        if (probe) {
+            w.result.lower_target = target;
+            w.budget.limits.work = w.budget.stats.work + probe;
+        }
         int terms = 0;
-        NsatStatus decision = search(&w, incumbent - 1, order, scratch, remaining, frames,
+        NsatStatus decision = search(&w, target, order, scratch, remaining, frames,
                                      frequency, chosen, &terms, active);
+        w.budget.limits.work = saved_work_limit;
+        if (probe && w.budget.stats.stop == NSAT_STOP_WORK) {
+            w.budget.status = NSAT_OK;
+            w.budget.stats.stop = NSAT_STOP_NONE;
+            if (limits.shared) limits.shared->stop = saved_stop;
+            continue;
+        }
         if (!nsat_poll(&w.budget)) break;
         if (decision == NSAT_UNSAT) {
-            w.result.lower = incumbent;
+            if (probe) {
+                verify_bound(&w, weights, maximum, target + 1);
+                if (w.budget.status != NSAT_OK) break;
+                continue;
+            }
+            final_bound = target + 1;
             break;
         }
-        if (decision != NSAT_SAT || terms < w.result.lower || terms >= incumbent) {
+        if (decision != NSAT_SAT || terms < w.result.lower || terms > target) {
             nsat_stop(&w.budget, NSAT_ERROR, NSAT_STOP_PROOF);
             break;
         }
@@ -1226,16 +1359,7 @@ static IpcWeightedCoverResult weighted_cover(const NsatCoverInput *q, int lower,
         w.result.cover = cover;
         w.result.terms = incumbent = terms;
     }
-    if (w.result.lower == incumbent && nsat_poll(&w.budget)) w.result.status = NSAT_OK;
 done:
-    if (w.budget.status == NSAT_ERROR) {
-        nsat_free(&w.budget, w.result.cover, q->inputs * (size_t)w.result.terms * sizeof(int));
-        w.result.cover = NULL;
-        w.result.terms = 0;
-        w.result.lower = lower;
-    }
-    if (w.budget.status != NSAT_OK) w.result.status = w.budget.status;
-    w.result.stop = w.budget.stats.stop;
     nsat_free(&w.budget, order, w.result.maximal * sizeof(*order));
     nsat_free(&w.budget, scratch, levels * w.result.maximal * sizeof(*scratch));
     nsat_free(&w.budget, remaining, levels * w.mask_words * sizeof(*remaining));
@@ -1246,7 +1370,20 @@ done:
     nsat_free(&w.budget, w.diff, diff_count * sizeof(*w.diff));
     nsat_free(&w.budget, w.weight_bytes, w.mask_words * 8 * sizeof(*w.weight_bytes));
     free_repricing(&w, pricing);
-    verify_bound(&w, weights, maximum, lower);
+    if (w.budget.status == NSAT_OK)
+        verify_bound(&w, weights, maximum, final_bound);
+    nsat_free(&w.budget, w.hint_entries, IPC_WEIGHT_HINT_BUCKETS * sizeof(*w.hint_entries));
+    nsat_free(&w.budget, w.hint_weights,
+              (IPC_WEIGHT_HINT_BUCKETS / 2) * q->positives * sizeof(*w.hint_weights));
+    if (w.budget.status == NSAT_ERROR) {
+        nsat_free(&w.budget, w.result.cover, q->inputs * (size_t)w.result.terms * sizeof(int));
+        w.result.cover = NULL;
+        w.result.terms = 0;
+    }
+    if (w.budget.status != NSAT_OK) w.result.status = w.budget.status;
+    else if (w.result.lower == (w.result.cover ? w.result.terms : (int)q->target))
+        w.result.status = NSAT_OK;
+    w.result.stop = w.budget.stats.stop;
     nsat_free(&w.budget, weights, w.mask_words * 64 * sizeof(*weights));
     nsat_release_budget(&w.budget);
     return w.result;
@@ -1351,7 +1488,7 @@ static IpcChartCoverResult chart_cover(int rows, int columns,
     w.weight_bytes = nsat_alloc(&w.budget, w.mask_words * 8, sizeof(*w.weight_bytes));
     if (!weights || !w.weight_bytes ||
         !nsat_copy(&w.budget, weights, NULL, w.mask_words * 64 * sizeof(*weights)) ||
-        !price_weights(&w, weights, pivots ? &pricing.root : NULL)) goto done;
+        !price_weights(&w, weights, pivots ? &pricing.root : NULL, false)) goto done;
     for (size_t byte = 0; byte < w.mask_words * 8; ++byte) {
         if (!nsat_work(&w.budget, 256)) goto done;
         w.weight_bytes[byte][0] = 0;

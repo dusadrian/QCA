@@ -405,6 +405,9 @@ void CCubes(const int p_tt[],          // the truth table
         }
     };
     int checked_incumbent = 0, checked_columns = 0;
+    Rboolean checked_single = false;
+    Rboolean try_ipc = minimum_models && !rowdom && maxcomb == 0 &&
+        pidepth == nconds && nconds <= 64 && posrows <= 64;
     QcaConsistencyQuery consistency_query = {
         .tt = p_tt, .data = p_data, .fuzzy = p_fsconds,
         .conditions = nconds, .rows = ttrows, .cases = nrdata, .depth = pidepth,
@@ -868,6 +871,7 @@ void CCubes(const int p_tt[],          // the truth table
            redundancies.  The stopping policy cares whether the retained PI
            family actually grew. */
         foundk = foundPI > prevfoundPI;
+        Rboolean minimum_plateau = false;
         if (foundPI > 0) {
 
             /* Coverage dominance is independent of the backend. Keep the full
@@ -904,7 +908,7 @@ void CCubes(const int p_tt[],          // the truth table
             // printf("posrows: %d; foundPI: %d; complex: %d\n", posrows, foundPI, *complex);
             // printf("PI chart can be solved: %d\n", solution_exists);
 
-            Rboolean minimum_plateau =
+            minimum_plateau =
                 !foundk && solmin > 0 && incumbent_valid && !solind_failed;
             if (!stop_searching && solution_exists && !minimum_plateau) {
 
@@ -1038,6 +1042,25 @@ void CCubes(const int p_tt[],          // the truth table
             }
         }
 
+
+        /* On an empty level, let the existing checks close an already
+         * sufficient chart first. Before the first cover we can cheaply
+         * detect a one-term solution even if no PI has appeared yet. */
+        if (try_ipc && !stop_searching && !solind_failed && k < last_level) {
+            Rboolean jump = minimum_plateau && (!foundk || k + 1 < last_level);
+            if (!solution_exists && !foundk && !checked_single) {
+                checked_single = true;
+                QcaCertification single = certificate;
+                jump = qca_check_smaller_model(&single, 2) == NSAT_SAT;
+            }
+            if (jump) {
+                try_ipc = false;
+                stop_searching = qca_ipc_complete(
+                    &certificate, k, estimPI, p_pichart, p_implicants, p_ck,
+                    &foundPI, &solmin, (NsatLimits){.work = 4000000}
+                );
+            }
+        }
 
         if (!point_cover && !stop_searching && !foundk && k < last_level &&
             checked_consistency_columns != foundPI) {

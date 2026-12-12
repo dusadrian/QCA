@@ -29,4 +29,10 @@ bool qca_check_complete_chart(QcaCertification *table, const int *chart,
 bool qca_check_minimum_models(QcaCertification *table, const int *chart,
                               const int *implicants, int columns, int minimum);
 
+/* On a binary plateau, append every missing minimum-model PI in unused
+ * chart capacity. A failed attempt preserves the live chart and both counts. */
+bool qca_ipc_complete(const QcaCertification *table, int level, int capacity,
+                      int *chart, int *implicants, int *depths, int *columns,
+                      int *minimum, NsatLimits limits);
+
 #endif
