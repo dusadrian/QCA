@@ -307,13 +307,23 @@ static int build_adjacency(
     crc = (int*)calloc((size_t)rows, sizeof(int));
     if (!rcc || !crc) goto oom;
 
+    /* Counting contiguous columns is cheaper than scanning strided rows.
+       Filling either list also branches on every entry. Use the measured
+       crossover for each pass, allowing for the cost of starting helpers. */
+    int threads = qca_default_thread_count();
+    uint64_t cells = (uint64_t)rows * cols;
+    uint64_t scale = threads <= 4 ? 1 : 2;
+    int count_col_threads = cells >= scale * 1048576 ? threads : 1;
+    int count_row_threads = cells >= scale * 131072 ? threads : 1;
+    int fill_threads = cells >= scale * 32768 ? threads : 1;
+
     lagr_count_context count_cols = {
         .pichart = pichart,
         .rows = rows,
         .cols = cols,
         .counts = rcc
     };
-    if (!qca_parallel_for((unsigned long long) cols, qca_default_thread_count(), lagr_count_col_rows_worker, &count_cols)) {
+    if (!qca_parallel_for(cols, count_col_threads, lagr_count_col_rows_worker, &count_cols)) {
         goto oom;
     }
 
@@ -323,7 +333,7 @@ static int build_adjacency(
         .cols = cols,
         .counts = crc
     };
-    if (!qca_parallel_for((unsigned long long) rows, qca_default_thread_count(), lagr_count_row_cols_worker, &count_rows)) {
+    if (!qca_parallel_for(rows, count_row_threads, lagr_count_row_cols_worker, &count_rows)) {
         goto oom;
     }
 
@@ -354,7 +364,7 @@ static int build_adjacency(
         .cols = cols,
         .out = rc
     };
-    if (!qca_parallel_for((unsigned long long) cols, qca_default_thread_count(), lagr_fill_rows_covered_worker, &fill_rows)) {
+    if (!qca_parallel_for(cols, fill_threads, lagr_fill_rows_covered_worker, &fill_rows)) {
         goto oom;
     }
 
@@ -364,7 +374,7 @@ static int build_adjacency(
         .cols = cols,
         .out = cr
     };
-    if (!qca_parallel_for((unsigned long long) rows, qca_default_thread_count(), lagr_fill_cols_covering_worker, &fill_cols)) {
+    if (!qca_parallel_for(rows, fill_threads, lagr_fill_cols_covering_worker, &fill_cols)) {
         goto oom;
     }
 
@@ -677,12 +687,45 @@ static void greedy_from_lagr_scores(
     free(colSelected);
 }
 
+typedef struct {
+    int threads;
+    bool parallel_reduced;
+    bool parallel_slack;
+} LagrangianWork;
+
+/* Keep the same partial sums as qca_parallel_for even when one thread
+   executes all the ranges. Regrouping the additions can change a bound. */
+static int lagr_sum_ranges(
+    int count,
+    int threads,
+    bool parallel,
+    qca_range_worker worker,
+    void *data
+) {
+#if defined(HAVE_PTHREAD)
+    if (!parallel && threads > 1) {
+        int parts = threads < count ? threads : count;
+        int start = 0;
+        for (int i = 0; i < parts; ++i) {
+            int end = start + count / parts + (i < count % parts);
+            worker(start, end, i, data);
+            start = end;
+        }
+        return 1;
+    }
+#else
+    (void)parallel;
+#endif
+    return qca_parallel_for(count, threads, worker, data);
+}
+
 /*
 Compute Lagrangian scores:
 rc_c = 1.0 - sum_{r in rowsCovered_c} t[r]
 ZLB = sum_i t_i + sum_c min(0, rc_c)
 */
 static double compute_reduced_and_lb(
+    const LagrangianWork *work,
     int rows,
     int cols,
     int **rowsCovered,
@@ -696,7 +739,7 @@ static double compute_reduced_and_lb(
     double ZLB_rows = 0.0;
     double ZLB_neg = 0.0;
 
-    int threads = qca_default_thread_count();
+    int threads = work->threads;
     double *partials = (double*)calloc((size_t)threads, sizeof(double));
     if (!partials) return 0.0;
 
@@ -711,7 +754,9 @@ static double compute_reduced_and_lb(
         .col_costs = col_costs,
         .x = x
     };
-    if (!qca_parallel_for((unsigned long long) cols, threads, lagr_reduced_worker, &reduced_ctx)) {
+    if (!lagr_sum_ranges(
+        cols, threads, work->parallel_reduced, lagr_reduced_worker, &reduced_ctx
+    )) {
         free(partials);
         return 0.0;
     }
@@ -748,6 +793,7 @@ Returns 1 if step applied, 0 if slacks zero or no progress possible.
 */
 
 static int subgradient_update(
+    const LagrangianWork *work,
     int rows,
     int **colsCovering,
     int *colsCoveringCount,
@@ -763,7 +809,7 @@ static int subgradient_update(
     double step_contract,
     double stabilization_beta
 ) {
-    int threads = qca_default_thread_count();
+    int threads = work->threads;
     if (!x) return 0;
 
     double *slack = (double*)malloc((size_t)rows * sizeof(double));
@@ -784,7 +830,9 @@ static int subgradient_update(
         .slack = slack,
         .partials = partials
     };
-    if (!qca_parallel_for((unsigned long long) rows, threads, lagr_slack_worker, &slack_ctx)) {
+    if (!lagr_sum_ranges(
+        rows, threads, work->parallel_slack, lagr_slack_worker, &slack_ctx
+    )) {
         free(slack);
         free(partials);
         return 0;
@@ -909,6 +957,7 @@ static void bundle_project_simplex(double *v, int n) {
 }
 
 static int bundle_update(
+    const LagrangianWork *work,
     int rows,
     int **colsCovering,
     int *colsCoveringCount,
@@ -922,7 +971,7 @@ static int bundle_update(
         return 0;
     }
 
-    int threads = qca_default_thread_count();
+    int threads = work->threads;
 
     double *slack = (double*)malloc((size_t)rows * sizeof(double));
     if (!slack) return 0;
@@ -940,7 +989,9 @@ static int bundle_update(
         .slack = slack,
         .partials = partials
     };
-    if (!qca_parallel_for((unsigned long long) rows, threads, lagr_slack_worker, &slack_ctx)) {
+    if (!lagr_sum_ranges(
+        rows, threads, work->parallel_slack, lagr_slack_worker, &slack_ctx
+    )) {
         free(slack);
         free(partials);
         return 0;
@@ -3046,6 +3097,17 @@ static void solve_scp_lagrangian_config(
         }
     }
 
+    /* These passes visit only retained incidences. The reduced-cost
+       loop also computes and stores a score and a flag for every PI. */
+    uint64_t nnz = 0;
+    for (int r = 0; r < rows; ++r) nnz += colsCoveringCount[r];
+    int threads = qca_default_thread_count();
+    LagrangianWork work = {
+        .threads = threads,
+        .parallel_reduced = nnz + 8ULL * cols >= (threads <= 4 ? 131072 : 262144),
+        .parallel_slack = nnz >= (threads <= 4 ? 262144 : 1048576)
+    };
+
     lagr_initialize_multipliers(rows, colsCoveringCount, cfg->rarity_init, t);
 
     double bestZLB = -DBL_MAX;
@@ -3055,6 +3117,7 @@ static void solve_scp_lagrangian_config(
 
     /* Initial heuristics with current ls (computed from t) */
     double initialZLB = compute_reduced_and_lb(
+        &work,
         rows,
         cols,
         rowsCovered,
@@ -3226,6 +3289,7 @@ static void solve_scp_lagrangian_config(
     for (int it = 0; it < max_iter; ++it) {
         iterations = it + 1;
         double ZLB = compute_reduced_and_lb(
+            &work,
             rows,
             cols,
             rowsCovered,
@@ -3380,6 +3444,7 @@ static void solve_scp_lagrangian_config(
 
         if (use_bundle_update) {
             updated = bundle_update(
+                &work,
                 rows,
                 colsCovering,
                 colsCoveringCount,
@@ -3393,6 +3458,7 @@ static void solve_scp_lagrangian_config(
 
         if (!use_bundle_update || !updated) {
             updated = subgradient_update(
+                &work,
                 rows,
                 colsCovering,
                 colsCoveringCount,
@@ -3545,6 +3611,7 @@ static void solve_scp_lagrangian_config(
     ) {
         /* reduced costs at the best multipliers found */
         compute_reduced_and_lb(
+            &work,
             rows,
             cols,
             rowsCovered,
@@ -3590,6 +3657,7 @@ static void solve_scp_lagrangian_config(
         /* reduced costs at the best multipliers, for reuse by the caller
            (branching priorities of the exact completion) */
         compute_reduced_and_lb(
+            &work,
             rows,
             cols,
             rowsCovered,

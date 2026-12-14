@@ -298,7 +298,17 @@ int qca_reduce_active_columns(
     if (active_count <= 1) {
         return active_count;
     }
-    if (nrows > DENSE_MASK_ROWS) {
+    /* The dense transform scans every coverage mask for every row.
+       Compare that space with the active chart before allocating it.
+       The sparse containment checks cost more per PI on taller charts. */
+    int masks_per_column = 4;
+    if (nrows > 18) masks_per_column = 16;
+    else if (nrows > 15) masks_per_column = 12;
+    else if (nrows > 10) masks_per_column = 8;
+    if (
+        nrows > DENSE_MASK_ROWS ||
+        (uint64_t)active_count * masks_per_column < (UINT64_C(1) << nrows)
+    ) {
         return reduce_active_generic(
             chart, nrows, ncols, active, active_count
         );
