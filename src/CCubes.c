@@ -69,6 +69,32 @@ static Rboolean resize_byte_buffer(
 #define BITS_PER_WORD 32
 #define INTERRUPT_EVERY 1024
 
+static int pi_generation_threads(
+    int limit,
+    unsigned long long tasks,
+    int ttrows,
+    int posrows,
+    int foundPI,
+    int k,
+    int cases
+) {
+    if (limit == 1 || tasks <= 1) return 1;
+    if (tasks < (unsigned long long)limit) limit = (int)tasks;
+
+    /* Once many PIs have accumulated, checking candidates under the
+       merge lock can cost more than generating them in parallel. */
+    if (cases == 0 && foundPI >= 16 && 3LL * foundPI >= ttrows) return 1;
+
+    /* Each projection codes every row and checks the positive rows for
+       duplicates. Consistency scoring also visits the original cases. */
+    double work = (double)tasks * (ttrows + (double)posrows + (double)k * cases);
+    if (work < 24576) return 1;
+    if (work < 32768 && limit > 2) return 2;
+    if (work < 98304 && limit > 4) return 4;
+    if (work < 393216 && limit > 8) return 8;
+    return limit;
+}
+
 typedef struct {
     int *implicants;
     int *indx;
@@ -474,19 +500,7 @@ void CCubes(const int p_tt[],          // the truth table
 
     int nthreads = qca_default_thread_count();
     ThreadBuffer *buffers = (ThreadBuffer *) R_Calloc(nthreads, ThreadBuffer);
-
-    for (int t = 0; t < nthreads; t++) {
-        buffers[t].implicants = (int *) R_Calloc(posrows * nconds, int);
-        buffers[t].indx = (int *) R_Calloc(posrows * nconds, int);
-        buffers[t].ck = (int *) R_Calloc(posrows, int);
-        buffers[t].covsum = (int *) R_Calloc(posrows, int);
-        buffers[t].implicants_pos = (unsigned int *) R_Calloc(posrows * implicant_words, unsigned int);
-        buffers[t].implicants_val = (unsigned int *) R_Calloc(posrows * implicant_words, unsigned int);
-        buffers[t].pichart_pos = (unsigned int *) R_Calloc(posrows * pichart_words, unsigned int);
-        buffers[t].solver_active = (unsigned char *) R_Calloc(posrows, unsigned char);
-        buffers[t].found = 0;
-    }
-
+    int allocated = 0;
 
     for (int i = 0; i < posrows; i++) {
         previndices[i] = 0;
@@ -514,7 +528,22 @@ void CCubes(const int p_tt[],          // the truth table
             // return(R_NilValue);
         }
 
-        if (nthreads == 1) {
+        int level_threads = pi_generation_threads(
+            nthreads, maxtasks, ttrows, posrows, prevfoundPI, k, picons > 0 ? nrdata : 0
+        );
+        while (allocated < level_threads) {
+            ThreadBuffer *tb = &buffers[allocated++];
+            tb->implicants = (int *) R_Calloc(posrows * nconds, int);
+            tb->indx = (int *) R_Calloc(posrows * nconds, int);
+            tb->ck = (int *) R_Calloc(posrows, int);
+            tb->covsum = (int *) R_Calloc(posrows, int);
+            tb->implicants_pos = (unsigned int *) R_Calloc(posrows * implicant_words, unsigned int);
+            tb->implicants_val = (unsigned int *) R_Calloc(posrows * implicant_words, unsigned int);
+            tb->pichart_pos = (unsigned int *) R_Calloc(posrows * pichart_words, unsigned int);
+            tb->solver_active = (unsigned char *) R_Calloc(posrows, unsigned char);
+        }
+
+        if (level_threads == 1) {
         for (unsigned long long int task = 0; task < maxtasks; task++) {
             if (task > 0 && task % INTERRUPT_EVERY == 0) {
                 R_CheckUserInterrupt();
@@ -853,7 +882,7 @@ void CCubes(const int p_tt[],          // the truth table
                 error("Failed to initialize PI merge mutex.");
             }
             if (!qca_parallel_for(
-                maxtasks, nthreads, qca_pi_generation_range, &pi_ctx
+                maxtasks, level_threads, qca_pi_generation_range, &pi_ctx
             )) {
                 qca_mutex_destroy(&pi_ctx.merge_lock);
                 error("Failed to start pthread workers during PI generation.");
@@ -1251,7 +1280,7 @@ void CCubes(const int p_tt[],          // the truth table
     free(p_implicants_pos);
     free(p_implicants_val);
     free(p_solver_active);
-    for (int t = 0; t < nthreads; t++) {
+    for (int t = 0; t < allocated; t++) {
         R_Free(buffers[t].implicants);
         R_Free(buffers[t].indx);
         R_Free(buffers[t].ck);
