@@ -60,7 +60,19 @@ static void qca_enum_emit(QCAEnum *s) {
     }
     int *record = s->output + s->count * s->k;
     memcpy(record, s->chosen, (size_t)s->k * sizeof(int));
-    qsort(record, (size_t)s->k, sizeof(int), qca_enum_int_compare);
+    /* The chosen PI indices are usually a short, nearly ordered vector. */
+    if (s->k <= 64) {
+        for (int i = 1; i < s->k; ++i) {
+            int j = i, value = record[i];
+            while (j && record[j - 1] > value) {
+                record[j] = record[j - 1];
+                --j;
+            }
+            record[j] = value;
+        }
+    } else {
+        qsort(record, (size_t)s->k, sizeof(int), qca_enum_int_compare);
+    }
     ++s->count;
 }
 
@@ -91,7 +103,7 @@ static void qca_enum_sift(QCAEnum *s, size_t root, size_t end) {
 
 /* In-place heapsort preserves the previous combination order without global
    comparator state or another full copy of a potentially large result. */
-static void qca_enum_sort(QCAEnum *s) {
+static void qca_enum_heapsort(QCAEnum *s) {
     for (size_t start = s->count / 2; start > 0;) {
         --start;
         if ((start & 1023U) == 0) R_CheckUserInterrupt();
@@ -103,6 +115,76 @@ static void qca_enum_sort(QCAEnum *s) {
         qca_enum_swap(s, 0, end);
         qca_enum_sift(s, 0, end);
     }
+}
+
+/* Every record contains k one-based PI indices and count * k <= INT_MAX.
+   Partition in place on successive bytes, most significant first. */
+static unsigned int qca_enum_digit(QCAEnum *s, size_t row, int term, int shift) {
+    return ((unsigned int)(s->output[row * s->k + term] - 1) >> shift) & 255U;
+}
+
+static void qca_enum_radix(QCAEnum *s, unsigned int first, unsigned int end,
+                           int term, int shift, int high, unsigned int *next) {
+    if (end - first < 24) {
+        for (unsigned int i = first + 1; i < end; ++i) {
+            unsigned int j = i;
+            while (j > first && qca_enum_compare(s, j - 1, j) > 0) {
+                qca_enum_swap(s, j - 1, j);
+                --j;
+            }
+        }
+        return;
+    }
+
+    unsigned int limit[256] = {0};
+    unsigned int buckets = ((unsigned int)(s->cols - 1) >> shift) + 1;
+    if (buckets > 256) buckets = 256;
+    for (unsigned int i = first; i < end; ++i) {
+        if ((i & 4095U) == 0) R_CheckUserInterrupt();
+        ++limit[qca_enum_digit(s, i, term, shift)];
+    }
+    unsigned int offset = first;
+    for (unsigned int b = 0; b < buckets; ++b) {
+        next[b] = offset;
+        offset += limit[b];
+        limit[b] = offset;
+    }
+    /* next[b] is the first unfilled position in bucket b. A swap fills
+       the destination and leaves another record to inspect here. */
+    unsigned int moves = 0;
+    for (unsigned int b = 0; b < buckets; ++b) {
+        while (next[b] < limit[b]) {
+            if ((++moves & 4095U) == 0) R_CheckUserInterrupt();
+            unsigned int dest = qca_enum_digit(s, next[b], term, shift);
+            if (dest == b) ++next[b];
+            else qca_enum_swap(s, next[b], next[dest]++);
+        }
+    }
+
+    if (shift) shift -= 8;
+    else {
+        if (++term == s->k) return;
+        shift = high;
+    }
+    for (unsigned int b = 0; b < buckets; ++b) {
+        if (limit[b] - first > 1)
+            qca_enum_radix(s, first, limit[b], term, shift, high, next);
+        first = limit[b];
+    }
+}
+
+static void qca_enum_sort(QCAEnum *s) {
+    int bytes = 1;
+    for (unsigned int key = s->cols - 1; key > 255; key >>= 8) ++bytes;
+    /* One 256-entry boundary array per digit. Bound recursion independently
+       of both the width of the input and the number of solutions. */
+    if (s->count < (bytes == 1 ? 96U : 192U) || s->k > 16 / bytes) {
+        qca_enum_heapsort(s);
+        return;
+    }
+    unsigned int next[256];
+    int high = (bytes - 1) * 8;
+    qca_enum_radix(s, 0, (unsigned int)s->count, 0, high, high, next);
 }
 
 /* Returns -2 for infeasibility and -1 when coverage is already complete.

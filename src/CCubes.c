@@ -1137,11 +1137,9 @@ void CCubes(const int p_tt[],          // the truth table
                 p_sorted[i] = i;
             }
 
-            // sort PIs with the least complex (negative) first
-            sort_cols(p_implicants, p_sorted, p_ck, nconds, foundPI);
-
             R_Free(copy_implicants);
             copy_implicants = R_Calloc(nconds * foundPI, int);
+            sort_cols(p_implicants, p_sorted, p_ck, nconds, foundPI, copy_implicants);
 
             R_Free(p_tempic);
             p_tempic = R_Calloc(posrows * foundPI, int);
@@ -1199,11 +1197,9 @@ void CCubes(const int p_tt[],          // the truth table
             p_sorted[i] = i;
         }
 
-        // sort PIs with the least complex (negative) first
-        sort_cols(p_implicants, p_sorted, p_ck, nconds, foundPI);
-
         R_Free(copy_implicants);
         copy_implicants = R_Calloc(nconds * foundPI, int);
+        sort_cols(p_implicants, p_sorted, p_ck, nconds, foundPI, copy_implicants);
 
         R_Free(p_tempic);
         p_tempic = R_Calloc(posrows * foundPI, int);
