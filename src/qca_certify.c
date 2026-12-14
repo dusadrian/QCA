@@ -162,11 +162,45 @@ static bool anchor_complete(const QcaCertification *table, int row, const int *c
         !nsat_work(&budget, (uint64_t)width)) goto done;
     for (int c = 0; c < width; ++c)
         anchor[c] = table->on[(size_t)c * table->positives + row];
+
+    /* An OFF row requires at least one differing condition to be fixed.
+     * A previous subset of those conditions already implies this clause.
+     * Keep a small sample of the strongest clauses for this anchor only. */
+    uint64_t masks[16];
+    size_t kept = 0;
+    /* Filtering can change search order and the points where learned
+     * clauses grow the solver arrays. With little headroom use the
+     * original encoding, including its allocation and work sequence. */
+    const size_t maximum = (size_t)table->negatives + (size_t)columns;
+    const uint64_t left = table->resources.work_limit - table->resources.work;
+    bool filter = width <= 64 && nsat_memory_available(&budget) / 512 >= maximum + width &&
+        left / width / maximum >= 64;
     for (int r = 0; r < table->negatives; ++r) {
         if (!nsat_work(&budget, (uint64_t)width)) goto done;
         size_t count = 0;
-        for (int c = 0; c < width; ++c)
-            if (table->off[(size_t)c * table->negatives + r] != anchor[c]) lits[count++] = c + 1;
+        if (filter) {
+            uint64_t mask = 0;
+            for (int c = 0; c < width; ++c) {
+                if (table->off[(size_t)c * table->negatives + r] != anchor[c])
+                    mask |= UINT64_C(1) << c;
+            }
+            size_t i = 0;
+            while (i < kept && (masks[i] & mask) != masks[i]) ++i;
+            if (i < kept) continue;
+
+            for (i = 0; i < kept; ) {
+                if ((masks[i] & mask) == mask) masks[i] = masks[--kept];
+                else ++i;
+            }
+            if (kept < sizeof(masks) / sizeof(*masks)) masks[kept++] = mask;
+            while (mask) {
+                lits[count++] = __builtin_ctzll(mask) + 1;
+                mask &= mask - 1;
+            }
+        } else {
+            for (int c = 0; c < width; ++c)
+                if (table->off[(size_t)c * table->negatives + r] != anchor[c]) lits[count++] = c + 1;
+        }
         if (nsat_verify_add_original(checker, lits, count) != NSAT_OK) goto done;
     }
     for (int pi = 0; pi < columns; ++pi) {
@@ -203,9 +237,8 @@ bool qca_check_complete_chart(QcaCertification *table, const int *chart,
     NsatBudget budget = {.limits = limits};
     int *scratch = nsat_alloc(&budget, width, 2 * sizeof(*scratch));
     if (!scratch) return false;
-    /* Every OFF row emits one clause. Reserve the capacity ordinary growth
-     * reaches for those clauses, so later PI clauses grow at the same points.
-     * If even all columns fit, the upper bound needs no further growth. */
+    /* Keep the original reservation even when some OFF clauses are implied.
+     * Shrinking it can make later growth exceed a tight memory limit. */
     size_t originals = 8;
     while (originals < (size_t)table->negatives) originals *= 2;
     size_t maximum = (size_t)table->negatives + (size_t)columns;

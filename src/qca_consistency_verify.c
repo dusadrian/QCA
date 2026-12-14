@@ -152,6 +152,16 @@ static double candidate_membership(ConsistencyCheck *v, int row, int depth) {
     return result;
 }
 
+static uint64_t remaining_work(const NsatBudget *b) {
+    uint64_t remaining = (b->limits.work ? b->limits.work : UINT64_MAX) - b->stats.work;
+    const NsatResources *shared = b->limits.shared;
+    if (shared && shared->work_limit) {
+        uint64_t available = shared->work_limit - shared->work;
+        if (available < remaining) remaining = available;
+    }
+    return remaining;
+}
+
 static bool eligible(ConsistencyCheck *v, int depth) {
     const QcaConsistencyQuery *q = v->q;
     bool covers = false;
@@ -160,8 +170,19 @@ static bool eligible(ConsistencyCheck *v, int depth) {
         bool on = q->tt[(size_t)q->conditions * q->rows + r] != 0;
         if ((on && !covers) || (!on && q->pi_cons == 0)) {
             bool match = candidate_matches(v, r, depth);
-            if (on) covers |= match;
-            else if (match) return false;
+            if (on) {
+                covers = match;
+                /* With pi.cons the original cases determine the score. Once
+                 * an ON row matches, the rest of this scan only charges work.
+                 * Keep individual charges near a limit or when polling. */
+                if (match && q->pi_cons > 0 && !v->budget.limits.poll) {
+                    uint64_t left = (uint64_t)(q->rows - r - 1);
+                    if (left <= remaining_work(&v->budget)) {
+                        if (!nsat_work(&v->budget, left)) return false;
+                        break;
+                    }
+                }
+            } else if (match) return false;
         }
     }
     if (!covers || q->pi_cons == 0) return covers;
@@ -222,7 +243,7 @@ static bool add_prime(ConsistencyCheck *v) {
     return true;
 }
 
-static bool rebuild_primes(ConsistencyCheck *v, bool index_singletons) {
+static bool rebuild_primes(ConsistencyCheck *v, bool index_singletons, bool empty_chart) {
     if (!validate(v)) return false;
     index_singletons = index_singletons && v->q->depth == 1;
     const int n = v->q->conditions;
@@ -235,7 +256,12 @@ static bool rebuild_primes(ConsistencyCheck *v, bool index_singletons) {
             for (int c = 0; c < depth; ++c) v->term[v->coordinates[c]] = 1;
             for (;;) {
                 if (!nsat_work(&v->budget, 1)) return false;
-                if (eligible(v, depth) && !add_prime(v)) return false;
+                if (eligible(v, depth)) {
+                    if (!add_prime(v)) return false;
+                    /* The first eligible prime already refutes completeness
+                     * of an empty chart. No minimum proof uses this shortcut. */
+                    if (empty_chart) return true;
+                }
                 if (v->budget.status != NSAT_OK) return false;
                 int i = depth - 1;
                 while (i >= 0) {
@@ -562,23 +588,16 @@ static NsatStatus finish(ConsistencyCheck *v, NsatStatus result)
  * preserves early duplicate and invalid-column results at tight limits. */
 static bool index_fits_chart(const ConsistencyCheck *v, size_t columns) {
     if (v->count < 16 || columns < 2) return false;
-    const NsatBudget *b = &v->budget;
-    uint64_t remaining = (b->limits.work ? b->limits.work : UINT64_MAX) - b->stats.work;
-    const NsatResources *shared = b->limits.shared;
-    if (shared) {
-        uint64_t available = (shared->work_limit ? shared->work_limit : UINT64_MAX) - shared->work;
-        if (available < remaining) remaining = available;
-    }
     unsigned comparisons = 0;
     for (size_t n = v->count; n; n /= 2) ++comparisons;
-    return columns <= remaining / comparisons / (unsigned)v->q->conditions;
+    return columns <= remaining_work(&v->budget) / comparisons / (unsigned)v->q->conditions;
 }
 
 NsatStatus qca_verify_consistency_chart(const QcaConsistencyQuery *q,
     const int *chart, size_t columns, NsatLimits limits)
 {
     ConsistencyCheck v = {.q = q, .budget = {.limits = limits}};
-    if (!rebuild_primes(&v, false)) return finish(&v, NSAT_UNKNOWN);
+    if (!rebuild_primes(&v, false, columns == 0)) return finish(&v, NSAT_UNKNOWN);
     if ((columns && !chart) || columns > SIZE_MAX / sizeof(int) / (size_t)q->conditions)
         return finish(&v, NSAT_ERROR);
     /* Count equality plus membership excludes both omissions and duplicates. */
@@ -596,7 +615,7 @@ NsatStatus qca_verify_consistency_minimum(const QcaConsistencyQuery *q,
     const int *chart, size_t columns, const int *selected, int terms, NsatLimits limits)
 {
     ConsistencyCheck v = {.q = q, .budget = {.limits = limits}};
-    if (!rebuild_primes(&v, true)) return finish(&v, NSAT_UNKNOWN);
+    if (!rebuild_primes(&v, true, false)) return finish(&v, NSAT_UNKNOWN);
     if (!chart || !selected || terms < 1 || (size_t)terms > v.count ||
         columns > SIZE_MAX / sizeof(int) / (size_t)q->conditions)
         return finish(&v, NSAT_ERROR);
