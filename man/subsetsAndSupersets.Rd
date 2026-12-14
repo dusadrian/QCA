@@ -61,15 +61,21 @@ constitute a subset of the instances of the cause(s). Conversely, under the
 sufficiency relation, instances of the outcome constitute a superset of the instances
 of the cause(s).
 
-When \bold{\code{relation = "necessity"}} the function finds all implicants which are
-supersets of the  outcome, then eliminates the redundant ones and returns the
-surviving (minimal) supersets, provided they pass the inclusion and coverage
-thresholds. If none of the surviving supersets pass these thresholds, the function
-will find disjunctions of causal conditions, instead of conjunctions.
+For \code{relation = "necessity"}, the function retains qualifying
+conjunctions. If a conjunction fails the inclusion or coverage cutoff, the
+function also considers the disjunction of the same literals. It excludes
+disjunctions that contain a shorter qualifying expression.
 
-When \bold{\code{relation = "sufficiency"}} it finds all implicants which are subsets
-of the outcome, and similarly eliminates the redundant ones and return the surviving
-(minimal) subsets.
+For \code{relation = "sufficiency"}, the function retains qualifying
+conjunctions that contain no shorter conjunction meeting the inclusion
+and coverage cutoffs. The \code{ron.cut} and \code{pri.cut} filters are
+applied after these redundancy checks.
+
+The search considers expressions up to \code{depth}, or all conditions by
+default. A depth with no new matches can still be followed by a deeper match.
+The function uses membership bounds to skip branches that cannot contribute
+further results. If the bounded search cannot finish, enumeration resumes
+at the next unprocessed depth.
 
 When \bold{\code{relation = "necsuf"}}, the relation is interpreted as necessity, and
 \bold{\code{cov.cut}} is automatically set equal to the inclusion cutoff

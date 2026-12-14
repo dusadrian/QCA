@@ -290,10 +290,10 @@
 
 
     if (relationcopy == "sufnec") {
-        colnames(result) <- c("inclS", "PRI", "inclN")
+        colnames(result)[3] <- "inclN"
     }
     else if (relationcopy == "necsuf") {
-        colnames(result) <- c("inclN", "PRI", "inclS")
+        colnames(result)[3] <- "inclS"
     }
 
 

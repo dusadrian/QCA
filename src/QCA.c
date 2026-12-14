@@ -14,6 +14,7 @@
 #include "sort_matrix.h"
 #include "CCubes.h"
 #include "qca_consistency_verify.h"
+#include "super_subset_search.h"
 #include "native_sat/native_sat_support.h"
 
 // IMPORTANT!
@@ -800,68 +801,75 @@ SEXP C_superSubset(SEXP x, SEXP noflevels, SEXP fuz, SEXP vo,
 
     int chkred[nconds], inclcov;
 
-    int k = 1;
-    int foundk = 1;
-    while (k <= p_depth[0] && foundk) {
-
-        if (found1 + found > 0 && k > 3) {
-            /*
-            k > 3 is arbitrary, there are situations when a
-            necessary conjunction with a single condition doesn't exclude
-            disjunctions with more than 2 conditions, and normally after
-            k = 1 it would stop
-            */
-            foundk = 0;
+    SsSearch search = {
+        .rows = xrows, .cols = nconds, .depth = p_depth[0], .necessity = p_nec[0],
+        .levels = p_noflevels, .fuzzy = p_fuz, .x = p_x, .y = p_vo,
+        .sum_y = so, .incl = p_inclcut[0], .cov = p_covcut[0]
+    };
+    int tried = 0, planned = 0;
+    for (int k = 1; k <= p_depth[0]; k++) {
+        int klnofl[k];
+        unsigned long long int maxtasks = 0;
+        if (planned) {
+            int end = search.cursor;
+            while (end < search.count && search.terms[end]->depth == k) ++end;
+            maxtasks = end - search.cursor;
+        } else {
+            maxtasks = nchoosek(nconds, k);
+            if (!maxtasks) error("Too many combinations for superSubset(). Reduce depth.");
         }
 
-        int klnofl[k];
-
-        // calculate all combinations of k conditions out of nconds
-        unsigned long long int maxtasks = nchoosek(nconds, k);
-
         for (unsigned long long int task = 0; task < maxtasks; task++) {
-            if (task > 0 && task % 1024 == 0) {
-                R_CheckUserInterrupt();
-            }
+            int tempk[k], klrows = 1, *p_combkl;
+            if (planned) {
+                SsTerm *term = search.terms[search.cursor++];
+                memcpy(tempk, term->key, k * sizeof(int));
+                p_combkl = term->key + k;
+            } else {
+                unsigned long long int combination = task;
+                int x = 0;
 
-            int tempk[k];
-            unsigned long long int combination = task;
-            int x = 0;
-
-            for (int i = 0; i < k; i++) {
-                while (1) {
-                    unsigned long long int cval = nchoosek(nconds - (x + 1), k - (i + 1));
-                    if (cval == 0 || cval > combination) {
-                        break;
+                for (int i = 0; i < k; i++) {
+                    while (1) {
+                        unsigned long long int cval = nchoosek(nconds - (x + 1), k - (i + 1));
+                        if (cval == 0 || cval > combination) {
+                            break;
+                        }
+                        combination -= cval;
+                        x++;
                     }
-                    combination -= cval;
+
+                    if (x < 0) {
+                        x = 0;
+                    }
+                    if (x >= nconds) {
+                        x = nconds - 1;
+                    }
+
+                    tempk[i] = x;
                     x++;
                 }
 
-                if (x < 0) {
-                    x = 0;
+                int klcols[k];
+                for (int j = 0; j < k; j++) {
+                    klnofl[j] = p_noflevels[tempk[j]];
+                    if (klnofl[j] < 1 || klrows > INT_MAX / k / klnofl[j]) {
+                        error("Too many level combinations for superSubset(). Reduce depth.");
+                    }
+                    klrows *= klnofl[j];
+                    klcols[j] = j;
                 }
-                if (x >= nconds) {
-                    x = nconds - 1;
-                }
 
-                tempk[i] = x;
-                x++;
+                SET_VECTOR_ELT(usage, 18, combkl = allocVector(INTSXP, klrows * k));
+                p_combkl = INTEGER(combkl);
+                fill_matrix(klrows, k, klnofl, p_combkl, 0, klcols, 0);
             }
-
-            int klcols[k];
-            int klrows = 1;
-            for (int j = 0; j < k; j++) {
-                klnofl[j] = p_noflevels[tempk[j]];
-                klrows *= klnofl[j];
-                klcols[j] = j;
-            }
-
-            SET_VECTOR_ELT(usage, 18, combkl = allocVector(INTSXP, klrows * k));
-            int *p_combkl = INTEGER(combkl);
-            fill_matrix(klrows, k, klnofl, p_combkl, 0, klcols, 0);
 
             for (int kli = 0; kli < klrows; kli++) {
+
+                if (kli % 4096 == 0) {
+                    R_CheckUserInterrupt();
+                }
 
                 for (int c = 0; c < nconds; c++) {
                     chkred[c] = 0;
@@ -1088,7 +1096,6 @@ SEXP C_superSubset(SEXP x, SEXP noflevels, SEXP fuz, SEXP vo,
 
                         p_ck_conj[found1] = k;
 
-                        foundk += 1;
                         found1 += 1;
 
                         // double the matrices if needed
@@ -1262,7 +1269,6 @@ SEXP C_superSubset(SEXP x, SEXP noflevels, SEXP fuz, SEXP vo,
                                 p_indx_disj[p_depth[0] * found + c] = tempk[c] + 1;
                             }
 
-                            foundk += 1;
                             found += 1;
 
                             // double the matrices if needed
@@ -1331,9 +1337,27 @@ SEXP C_superSubset(SEXP x, SEXP noflevels, SEXP fuz, SEXP vo,
             } // next kli from klrows
         }
 
+        /* An empty level triggers a bounded search, never a stop.
+         * Also try after level three if new terms keep appearing. */
+        if (!tried && k < p_depth[0] &&
+            ((found1 == foundk1 && found == foundk2) || k >= 3)) {
+            tried = 1;
+            search.completed = k;
+            search.prior_count[0] = found1;
+            search.prior_count[1] = found;
+            search.prior[0] = p_tmconj;
+            search.prior[1] = p_tmdisj;
+            search.indices[0] = p_indx_conj;
+            search.indices[1] = p_indx_disj;
+            search.lengths[0] = p_ck_conj;
+            search.lengths[1] = p_ck_disj;
+            void *temporary = vmaxget();
+            planned = ss_complete(&search);
+            if (!planned) vmaxset(temporary);
+            if (planned && !search.count) break;
+        }
         foundk1 = found1;
         foundk2 = found;
-        k++;
     }
 
 
