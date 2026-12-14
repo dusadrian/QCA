@@ -14,11 +14,18 @@ typedef struct {
 } QCAEnumFrame;
 
 typedef struct {
+    int offset, width, count, index;
+} QCAEnumPart;
+
+typedef struct {
     const int *chart;
     int rows, cols, k, words;
     QCAEnumFrame *frames;
-    unsigned char *active, *packed;
+    unsigned char *active, *packed, *columns;
     uint64_t *masks, *uncovered;
+    uint64_t *anchors, *pending;
+    QCAEnumPart *parts;
+    int *partial, partial_capacity;
     int *chosen, *output;
     size_t count, capacity;
     int complete;
@@ -101,7 +108,7 @@ static void qca_enum_sort(QCAEnum *s) {
 /* Returns -2 for infeasibility and -1 when coverage is already complete.
    Bounds use only necessary coverage conditions, never PI dominance. */
 static int qca_enum_pivot(QCAEnum *s, unsigned char *active,
-                          uint64_t *uncovered, int slots) {
+                          uint64_t *uncovered, int slots, int *bound) {
     int available = 0, remaining = 0, max_gain = 0;
     for (int w = 0; w < s->words; ++w) remaining += qca_enum_popcount(uncovered[w]);
     for (int c = 0; c < s->cols; ++c) {
@@ -117,6 +124,7 @@ static int qca_enum_pivot(QCAEnum *s, unsigned char *active,
 
     int pivot = -1, least = INT_MAX, packing = 0;
     memset(s->packed, 0, (size_t)s->cols);
+    if (bound) memset(s->anchors, 0, (size_t)s->words * sizeof(uint64_t));
     for (int r = 0; r < s->rows; ++r) {
         if (!(uncovered[r >> 6] & (UINT64_C(1) << (r & 63)))) continue;
         int support = 0, disjoint = 1;
@@ -131,11 +139,177 @@ static int qca_enum_pivot(QCAEnum *s, unsigned char *active,
         /* Rows with disjoint candidate supports require distinct PIs. */
         if (disjoint) {
             if (++packing > slots) return -2;
+            if (bound) s->anchors[r >> 6] |= UINT64_C(1) << (r & 63);
             for (int c = 0; c < s->cols; ++c)
                 if (active[c] && s->chart[(size_t)c * s->rows + r]) s->packed[c] = 1;
         }
     }
+    /* At equality each slot belongs to a different packed row. Even a PI
+       covering many other rows cannot be used outside these supports. */
+    if (packing == slots) memcpy(active, s->packed, (size_t)s->cols);
+    if (bound) *bound = packing;
     return pivot;
+}
+
+static int qca_enum_search(QCAEnum *s, int start, int end, QCAEnumPart *part);
+
+/* A later component may have no solution. Keep at most 256 KiB of local
+   PI indices before falling back to the ordinary search, without emitting
+   any partial products. */
+static int qca_enum_save_part(QCAEnum *s, QCAEnumPart *part, int start) {
+    const int limit = 65536;
+    int offset = part->offset + part->count * part->width;
+    if (part->width > limit - offset) return 0;
+    if (offset + part->width > s->partial_capacity) {
+        int size = 2 * (offset + part->width);
+        if (size < 64) size = 64;
+        if (size > limit) size = limit;
+        s->partial = R_Realloc(s->partial, size, int);
+        s->partial_capacity = size;
+    }
+    memcpy(s->partial + offset, s->chosen + start, (size_t)part->width * sizeof(int));
+    ++part->count;
+    return 1;
+}
+
+/* Grow one connected component through active PIs and uncovered rows only.
+   A PI touching the component brings all its uncovered rows with it. */
+static void qca_enum_component(QCAEnum *s, const unsigned char *active,
+                               uint64_t *rows, unsigned char *columns) {
+    memset(columns, 0, (size_t)s->cols);
+    memset(rows, 0, (size_t)s->words * sizeof(uint64_t));
+    for (int w = 0; w < s->words; ++w) {
+        if (s->pending[w]) {
+            rows[w] = s->pending[w] & -s->pending[w];
+            break;
+        }
+    }
+    int changed;
+    do {
+        R_CheckUserInterrupt();
+        changed = 0;
+        for (int c = 0; c < s->cols; ++c) {
+            if (!active[c] || columns[c]) continue;
+            const uint64_t *mask = s->masks + (size_t)c * s->words;
+            int w = 0;
+            while (w < s->words && !(rows[w] & mask[w])) ++w;
+            if (w == s->words) continue;
+            columns[c] = 1;
+            for (w = 0; w < s->words; ++w) {
+                uint64_t extra = s->pending[w] & mask[w] & ~rows[w];
+                if (extra) {
+                    rows[w] |= extra;
+                    changed = 1;
+                }
+            }
+        }
+    } while (changed);
+}
+
+/* Each component needs at least one PI per packed row. Find its actual
+   minimum within the remaining budget. Reuse the child levels for local
+   searches, without nesting further decompositions. Return 1 if this
+   handles the entire branch (including infeasibility), 0 to search it
+   normally. */
+static int qca_enum_components(QCAEnum *s, int depth, int bound) {
+    unsigned char *active = s->active + (size_t)depth * s->cols;
+    uint64_t *uncovered = s->uncovered + (size_t)depth * s->words;
+    uint64_t *rows = uncovered + s->words;
+    int slack = s->k - depth - bound, used = 0, n = 0;
+    memcpy(s->pending, uncovered, (size_t)s->words * sizeof(uint64_t));
+    int more = 1;
+    while (more) {
+        qca_enum_component(s, active, rows, s->columns);
+        int lower = 0;
+        more = 0;
+        for (int w = 0; w < s->words; ++w) {
+            s->pending[w] &= ~rows[w];
+            if (s->pending[w]) more = 1;
+            lower += qca_enum_popcount(rows[w] & s->anchors[w]);
+        }
+        if ((!n && !more) || !lower) return 0;
+        QCAEnumPart *part = s->parts + n++;
+        *part = (QCAEnumPart){.offset = used, .width = lower};
+        for (;;) {
+            memcpy(active + s->cols, s->columns, (size_t)s->cols);
+            if (!qca_enum_search(s, depth + 1, depth + 1 + part->width, part)) return 0;
+            if (part->count) break;
+            if (!slack) return 1;
+            --slack;
+            ++part->width;
+        }
+        used += part->count * part->width;
+    }
+    /* A caller can request more than the minimum. In that case larger
+       local covers and even zero-gain columns may also be needed. */
+    if (slack) return 0;
+
+    int i;
+    do {
+        int pos = depth;
+        for (i = 0; i < n; ++i) {
+            QCAEnumPart *part = s->parts + i;
+            int offset = part->offset + part->index * part->width;
+            memcpy(s->chosen + pos, s->partial + offset, (size_t)part->width * sizeof(int));
+            pos += part->width;
+        }
+        if ((s->count & 1023U) == 0) R_CheckUserInterrupt();
+        qca_enum_emit(s);
+        for (i = n - 1; i >= 0; --i) {
+            if (++s->parts[i].index < s->parts[i].count) break;
+            s->parts[i].index = 0;
+        }
+    } while (i >= 0);
+    return 1;
+}
+
+static int qca_enum_search(QCAEnum *s, int start, int end, QCAEnumPart *part) {
+    int depth = start;
+    s->frames[start].ready = 0;
+    unsigned long long ticks = 0;
+    while (depth >= start) {
+        if ((++ticks & 1023ULL) == 0) R_CheckUserInterrupt();
+        QCAEnumFrame *frame = s->frames + depth;
+        unsigned char *active = s->active + (size_t)depth * s->cols;
+        uint64_t *uncovered = s->uncovered + (size_t)depth * s->words;
+        if (!frame->ready) {
+            if (depth == end) {
+                int empty = 1;
+                for (int w = 0; w < s->words; ++w) if (uncovered[w]) { empty = 0; break; }
+                if (empty) {
+                    if (!part) qca_enum_emit(s);
+                    else if (!qca_enum_save_part(s, part, start)) return 0;
+                }
+                --depth;
+                continue;
+            }
+            int slots = end - depth, bound = 0;
+            int split = s->parts && !part && slots >= 3;
+            frame->pivot = qca_enum_pivot(s, active, uncovered, slots, split ? &bound : NULL);
+            if (frame->pivot == -2) { --depth; continue; }
+            if (bound > 1 && qca_enum_components(s, depth, bound)) {
+                --depth;
+                continue;
+            }
+            frame->next = 0;
+            frame->ready = 1;
+        }
+        int c = frame->next;
+        while (c < s->cols && (!active[c] ||
+            (frame->pivot >= 0 && !s->chart[(size_t)c * s->rows + frame->pivot]))) ++c;
+        if (c == s->cols) { --depth; continue; }
+        frame->next = c + 1;
+        /* Later siblings exclude this PI; the child includes it. Hence a
+           cover containing multiple pivot candidates is emitted only once. */
+        active[c] = 0;
+        s->chosen[depth] = c + 1;
+        memcpy(active + s->cols, active, (size_t)s->cols);
+        uint64_t *child = uncovered + s->words;
+        for (int w = 0; w < s->words; ++w)
+            child[w] = uncovered[w] & ~s->masks[(size_t)c * s->words + w];
+        s->frames[++depth].ready = 0;
+    }
+    return 1;
 }
 
 static SEXP qca_enum_run(void *data) {
@@ -161,41 +335,14 @@ static SEXP qca_enum_run(void *data) {
         s->uncovered[r >> 6] |= UINT64_C(1) << (r & 63);
     memset(s->active, 1, (size_t)s->cols);
 
-    int depth = 0;
-    unsigned long long ticks = 0;
-    while (depth >= 0) {
-        if ((++ticks & 1023ULL) == 0) R_CheckUserInterrupt();
-        QCAEnumFrame *frame = s->frames + depth;
-        unsigned char *active = s->active + (size_t)depth * s->cols;
-        uint64_t *uncovered = s->uncovered + (size_t)depth * s->words;
-        if (!frame->ready) {
-            if (depth == s->k) {
-                int empty = 1;
-                for (int w = 0; w < s->words; ++w) if (uncovered[w]) { empty = 0; break; }
-                if (empty) qca_enum_emit(s);
-                --depth;
-                continue;
-            }
-            frame->pivot = qca_enum_pivot(s, active, uncovered, s->k - depth);
-            if (frame->pivot == -2) { --depth; continue; }
-            frame->next = 0;
-            frame->ready = 1;
-        }
-        int c = frame->next;
-        while (c < s->cols && (!active[c] ||
-            (frame->pivot >= 0 && !s->chart[(size_t)c * s->rows + frame->pivot]))) ++c;
-        if (c == s->cols) { --depth; continue; }
-        frame->next = c + 1;
-        /* Later siblings exclude this PI; the child includes it. Hence a
-           cover containing multiple pivot candidates is emitted only once. */
-        active[c] = 0;
-        s->chosen[depth] = c + 1;
-        memcpy(active + s->cols, active, (size_t)s->cols);
-        uint64_t *child = uncovered + s->words;
-        for (int w = 0; w < s->words; ++w)
-            child[w] = uncovered[w] & ~s->masks[(size_t)c * s->words + w];
-        s->frames[++depth].ready = 0;
+    /* On small charts the split costs more than direct branching. */
+    if (s->cols >= 12 && s->k >= 3) {
+        s->columns = R_Calloc(s->cols, unsigned char);
+        s->anchors = R_Calloc(s->words, uint64_t);
+        s->pending = R_Calloc(s->words, uint64_t);
+        s->parts = R_Calloc(s->k, QCAEnumPart);
     }
+    qca_enum_search(s, 0, s->k, NULL);
     qca_enum_sort(s);
     if (!s->output) s->output = R_Calloc(1, int);
     s->complete = 1;
@@ -206,6 +353,8 @@ static void qca_enum_cleanup(void *data) {
     QCAEnum *s = (QCAEnum *)data;
     R_Free(s->frames); R_Free(s->active); R_Free(s->packed);
     R_Free(s->masks); R_Free(s->uncovered); R_Free(s->chosen);
+    R_Free(s->columns); R_Free(s->anchors); R_Free(s->pending);
+    R_Free(s->parts); R_Free(s->partial);
     if (!s->complete) R_Free(s->output);
 }
 
