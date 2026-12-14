@@ -61,15 +61,16 @@ constitute a subset of the instances of the cause(s). Conversely, under the
 sufficiency relation, instances of the outcome constitute a superset of the instances
 of the cause(s).
 
-For \code{relation = "necessity"}, the function retains qualifying
-conjunctions. If a conjunction fails the inclusion or coverage cutoff, the
-function also considers the disjunction of the same literals. It excludes
-disjunctions that contain a shorter qualifying expression.
+For \code{relation = "necessity"}, inclusion alone determines redundancy.
+The function retains conjunctions meeting \code{incl.cut}. It considers
+a disjunction only if the corresponding conjunction fails this cutoff
+and no shorter expression using a subset of its literals meets it.
+The function then applies \code{cov.cut} and \code{ron.cut}. Increasing
+either cutoff can remove expressions but cannot introduce new ones.
 
 For \code{relation = "sufficiency"}, the function retains qualifying
 conjunctions that contain no shorter conjunction meeting the inclusion
-and coverage cutoffs. The \code{ron.cut} and \code{pri.cut} filters are
-applied after these redundancy checks.
+and coverage cutoffs. It then applies \code{pri.cut}.
 
 The search considers expressions up to \code{depth}, or all conditions by
 default. A depth with no new matches can still be followed by a deeper match.

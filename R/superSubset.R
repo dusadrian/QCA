@@ -184,6 +184,12 @@
         depth <- nofconditions
     }
 
+    # For necessity, only inclusion determines which expressions are redundant.
+    search.coverage <- cov.cut
+    if (nec(relation)) {
+        search.coverage <- 0
+    }
+
     CMatrix <- .Call(
         "C_superSubset",
         as.matrix(infodata$data[, conditions]),
@@ -192,14 +198,23 @@
         data[, funargs$outcome],
         as.numeric(nec(relation)),
         incl.cut,
-        cov.cut,
+        search.coverage,
         depth, PACKAGE = "QCA"
     )
 
     if (nec(relation)) {
         admisc::setColnames(CMatrix[[1]], c("inclN", "RoN", "covN"))
         admisc::setColnames(CMatrix[[2]], c("inclN", "RoN", "covN"))
-        # colnames(CMatrix[[1]]) <- colnames(CMatrix[[2]]) <- c("inclN", "RoN", "covN")
+
+        # Keep the fit rows, expressions and membership columns aligned.
+        if (cov.cut > 0) {
+            for (i in 1:2) {
+                keep <- CMatrix[[i]][, "covN"] >= cov.cut
+                CMatrix[[i]] <- CMatrix[[i]][keep, , drop = FALSE]
+                CMatrix[[i + 2]] <- CMatrix[[i + 2]][keep, , drop = FALSE]
+                CMatrix[[i + 4]] <- CMatrix[[i + 4]][, keep, drop = FALSE]
+            }
+        }
     }
     else {
         admisc::setColnames(CMatrix[[1]], c("inclS", "PRI", "covS"))
