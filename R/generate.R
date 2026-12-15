@@ -36,15 +36,24 @@
         expression <- trimstr(expression[1])
     }
 
-    if (!identical(snames, "")) {
+    infer <- identical(snames, "")
+    if (infer) {
+        snames <- colnames(translate(expression, noflevels = noflevels))
+    }
+    else {
         snames <- splitstr(snames)
     }
 
-    trexp <- translate(expression, snames = snames, noflevels = noflevels)
-    snames <- colnames(trexp)
-    
+    if (is.numeric(noflevels) && length(noflevels) == 1L) {
+        noflevels <- rep(noflevels, length(snames))
+    }
+
+    if (!infer) {
+        snames <- colnames(translate(expression, snames = snames, noflevels = noflevels))
+    }
+
     if (is.null(noflevels)) {
-        noflevels <- rep(2, length(snames)) # to count the outcome too
+        noflevels <- rep(2, length(snames))
     }
 
     tt <- as.data.frame(getMatrix(noflevels))
@@ -55,7 +64,7 @@
     posrownms <- as.vector(as.matrix(pos) %*% mbase) + 1
 
     tt$OUT <- 0
-    tt$OUT[as.vector(as.matrix(pos) %*% mbase) + 1] <- 1
+    tt$OUT[posrownms] <- 1
 
     if (identical(outcome, "")) {
         if (any(nchar(snames) > 1)) {
