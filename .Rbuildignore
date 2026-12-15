@@ -16,3 +16,4 @@
 ^vignettes$
 ^(?!R/).*[.]R$
 ^AGENTS\.md$
+^\.claude$

@@ -32,9 +32,9 @@ minimize(input, include = "", dir.exp = NULL, details = FALSE, pi.cons = 0,
         intermediate solution.}
   \item{details}{Logical, print more details about the solution.}
   \item{pi.cons}{Numerical fuzzy value between 0 and 1, minimal consistency
-        threshold for a prime implicant to be declared as sufficient.}
+        threshold for a prime implicant to be declared as sufficient. CCubes only.}
   \item{sol.cons}{Numerical fuzzy value between 0 and 1, minimal consistency
-        threshold for a model to be declared as sufficient.}
+        threshold for a model to be declared as sufficient. CCubes only.}
   \item{all.sol}{Logical, search for all possible models, including the non-minimal.}
   \item{row.dom}{Logical, perform row dominance in the prime implicants' chart to
         eliminate redundant prime implicants.}
@@ -75,9 +75,25 @@ The argument \bold{\code{dir.exp}} is used to specify directional expectations, 
 described by Ragin (2003). They can be specified using SOP (sum of products)
 expressions, which opens up the possibility to experiment with conjunctural
 directional expectations. "Don't care" conditions are simply left unspecified.
+In positional notation, a dash leaves one condition unspecified. For
+example, with conditions A and B, \code{dir.exp = "-, 1"} specifies an
+expectation only for B. An intermediate solution requires at least one
+directional expectation, so \code{dir.exp = "-, -"} produces an error.
+Omit \code{dir.exp} for a conservative solution or use \code{include = "?"}
+without \code{dir.exp} for a parsimonious solution.
+
 With 20 or more conditions, a request for an intermediate solution produces a
 warning. QCA skips the calculation of simplifying assumptions and the
 intermediate solution.
+
+QCA applies Boolean absorption before deriving selection terms. If one
+directional expectation describes a subset of another, QCA retains the
+larger set. For example, \code{dir.exp = "~A, ~A*B"} is equivalent to
+\code{dir.exp = "~A"} in either order. The absorbed conjunction provides
+no reason to change \code{B}. If the expectation applies only to the
+intersection, specify \code{dir.exp = "~A*B"} on its own. Two expectations
+such as \code{~A*B} and \code{~A*C} can share a literal and both remain
+effective because neither set contains the other.
 
 For each conservative term contained in a parsimonious term, the latter's
 literals are retained. A conjunctural expectation is evaluated as a group
@@ -220,10 +236,24 @@ A positive \bold{\code{sol.depth}} is an explicit model-size limit. See
 \code{\link{causalChain}} for the data-derived upper bound and resource behavior.
 This stopping rule concerns consistency-based enumeration, not Petrick's method.
 
-The arguments \bold{\code{pi.cons}} and \bold{\code{sol.cons}} are not specific to the
-traditional QCA minimization, that uses crisp (truth table) values of 0s and 1s. They
-mimic a CNA-style search with granular consistency levels for both prime implicants
-and / or solution models.
+Only CCubes supports the CNA-style consistency thresholds \code{pi.cons}
+for prime implicants and \code{sol.cons} for models. A positive value for
+either argument requires remainders. Specify \code{include = "?"} or
+include \code{"?"} among the requested output values. Otherwise,
+\code{minimize()} stops with an error. If the requested method is
+\code{"QMC"} or \code{"eQMC"}, \code{minimize()} issues a warning and
+switches to \code{"CCubes"}. When both thresholds are zero, the requested
+method is unchanged.
+
+When the input is a calibrated data set, \code{minimize()} passes
+\code{incl.cut} to \code{\link{truthTable}()}. If omitted, the truth table
+uses its default of 1, regardless of \code{pi.cons} and \code{sol.cons}.
+
+These thresholds apply to the parsimonious search. When \code{dir.exp}
+is specified, QCA derives each intermediate solution separately using
+the easy counterfactuals. The resulting prime implicants and models can
+fall below the requested thresholds. Their consistency is reported in
+the \code{IC} component of each intermediate solution.
 }
 
 \value{

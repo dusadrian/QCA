@@ -19,8 +19,10 @@ truthTable(data, outcome = "", conditions = "", incl.cut = 1, n.cut = 1, pri.cut
 \arguments{
   \item{data}{A data frame containing calibrated causal conditions and an outcome.}
   \item{outcome}{String, the name of the outcome.}
-  \item{conditions}{A single string containing the conditions' (columns) names
-        separated by commas, or a character vector of conditions' names.}
+  \item{conditions}{Column names, supplied as bare names in \code{c()}, a character
+        vector, or a comma-separated string. A single range such as
+        \code{DEV:IND} selects consecutive columns in dataset order.
+        A bare column name takes precedence over a same-named caller variable.}
   \item{incl.cut}{The inclusion cut-off(s): either a single value for the presence of the
         output, or a vector of length 2, the second for the absence of the output.}
   \item{n.cut}{The minimum number of cases under which a truth table row is

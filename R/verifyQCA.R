@@ -45,7 +45,7 @@ function(data, outcome = "", conditions = "") {
     
     
     if (!identical(conditions, "")) {
-        if (any(grepl(":", conditions))) {
+        if (!all(is.element(conditions, names(data))) && any(grepl(":", conditions))) {
             if (length(conditions) > 1) {
                 admisc::stopError(
                     "Only one sequence of conditions allowed."
@@ -433,10 +433,6 @@ function(data, outcome = "", conditions = "", explain = "",
             dir.exp <- gsub(paste(admisc::dashes(), collapse = "|"), "-", dir.exp)
         }
 
-        if (identical(dir.exp, "")) {
-            dir.exp <- paste(rep("-", length(conditions)), collapse = ",")
-        }
-        
         direxpsplit <- unlist(
             strsplit(
                 gsub("[-|;|,|[:space:]]", "", dir.exp),
@@ -455,10 +451,6 @@ function(data, outcome = "", conditions = "", explain = "",
                 admisc::stopError(
                     "Number of expectations does not match number of conditions."
                 )
-            }
-
-            if (all(dir.exp == "-")) {
-                return(matrix(0L, ncol = length(conditions)))
             }
 
             # del means _d_irectional _e_xpectations _l_ist

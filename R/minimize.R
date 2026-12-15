@@ -4,9 +4,6 @@
     max.comb = 0, use.labels = FALSE, method = "CCubes", ...
 ) {
 
-    # argument dir.exp should NOT be defaulted to "", because that might be
-    # interpreted as an universal don't care
-
     metacall <- match.call()
     dots <- as.list(substitute(list(...)))[-1]
 
@@ -105,7 +102,6 @@
     explain     <- if (is.element("explain",     names(dots))) dots$explain      else "1"
     outcome     <- if (is.element("outcome",     names(dots))) dots$outcome      else ""
     conditions  <- if (is.element("conditions",  names(dots))) dots$conditions   else ""
-    incl.cut    <- if (is.element("incl.cut",    names(dots))) dots$incl.cut     else 1
     n.cut       <- if (is.element("n.cut",       names(dots))) dots$n.cut        else 1
     complete    <- if (is.element("complete",    names(dots))) dots$complete     else FALSE
     show.cases  <- if (is.element("show.cases",  names(dots))) dots$show.cases   else FALSE
@@ -169,26 +165,57 @@
                 dir.exp <- admisc::splitstr(dir.exp)
             }
         }
-    }
 
-
-
-
-    if (identical(include, "")) {
-        if (!is.null(dir.exp)) {
+        if (all(is.element(trimws(dir.exp), c("", admisc::dashes())))) {
             admisc::stopError(
-                "Directional expectations cannot be specified without including the remainders.",
+                paste(
+                    "At least one directional expectation must be specified",
+                    "to derive an intermediate solution."
+                ),
                 ... = ...
             )
         }
     }
 
-    if (is.character(explain) & !identical(explain, "1")) {
-        explain <- admisc::splitstr(explain)
+    if (is.character(include) && !identical(include, "")) {
+        include <- admisc::splitstr(include)
+    }
+    include <- admisc::trimstr(include)
+    incl.rem <- is.element("?", include)
+
+    thresholds <- c(pi.cons, sol.cons)
+    consistency <- any(thresholds > 0)
+    if (consistency) {
+        active <- c("pi.cons", "sol.cons")[thresholds > 0]
+        if (!incl.rem) {
+            admisc::stopError(
+                paste0(
+                    'Set include = "?" to include remainders when using ',
+                    paste(active, collapse = " and "), "."
+                ),
+                ... = ...
+            )
+        }
+
+        if (method != "CCubes") {
+            warning(
+                "Changed the minimization method from ", method, " to CCubes because ",
+                paste(active, collapse = " and "), " can only be used with CCubes.",
+                call. = FALSE
+            )
+            method <- "CCubes"
+        }
     }
 
-    if (is.character(include) & !identical(include, "")) {
-        include <- admisc::splitstr(include)
+    if (identical(include, "") && !is.null(dir.exp)) {
+        admisc::stopError(
+            "Directional expectations cannot be specified without including the remainders.",
+            ... = ...
+        )
+    }
+
+    if (is.character(explain) && !identical(explain, "1")) {
+        explain <- admisc::splitstr(explain)
     }
 
     if (ttinput) { # input already is a tt
@@ -237,17 +264,14 @@
             )
         }
 
-        if (any(c(pi.cons, sol.cons) > 0) & incl.cut[1] == 1) {
-            incl.cut[1] <- min(c(pi.cons, sol.cons))
-        }
-
         if (is.character(outcome) & !identical(outcome, "")) {
             outcome <- admisc::splitstr(outcome)
         }
 
         if (length(outcome) > 1) {
-            # metacall[[1]] <- as.name("minimizeLoop")
-            # return(suppressWarnings(eval(metacall, envir = parent.frame())))
+            if (consistency) {
+                metacall$method <- method
+            }
             return(do.call("minimizeLoop", as.list(metacall)[-1], envir = parent.frame()))
         }
 
@@ -294,10 +318,6 @@
 
         input <- input[, unique(c(conditions, names(testrout)[testrout]))]
         verify.minimize(input, outcome.name, conditions, explain, include, use.letters)
-
-        if (!is.element("incl.cut", names(dots))) {
-            dots$incl.cut <- incl.cut
-        }
 
         tt <- do.call("truthTable", c(list(data = input), dots))
 
@@ -429,9 +449,6 @@
         )
     }
 
-    include <- admisc::trimstr(include)
-    incl.rem <- is.element("?", include)
-
     if (
         nrow(neg.matrix) == 0 &
         incl.rem &
@@ -486,11 +503,6 @@
         curly = curly
     )
     # initial <- drop(rev(c(1, cumprod(rev(noflevels))))[-1] %*% t(inputt - 1)) + 1
-
-    # if (any(c(pi.cons, sol.cons) > 0)) {
-    #     incl.rem <- TRUE
-    #     method <- "CCubes"
-    # }
 
     expressions <- .Call("C_QMC", expressions, noflevels, PACKAGE = "QCA")
 
@@ -716,45 +728,6 @@
 
         listIC <- do.call("pof", poflist)
 
-        if (sol.cons > 0 & identical(include, "")) {
-            error <- FALSE
-            if (is.element("overall", names(listIC))) {
-                lind <- length(listIC$individual)
-                eligible <- logical(lind)
-
-                for (i in seq(lind)) {
-                    eligible[i] <- listIC$individual[[i]]$sol.incl.cov[1, 1] >= sol.cons
-                }
-
-                wel <- which(eligible)
-                if (length(wel) == 0) {
-                    error <- TRUE
-                }
-                else if (length(wel) == 1) {
-                    listIC <- list(
-                        incl.cov = listIC$individual[wel]$incl.cov,
-                        pims = listIC$individual[wel]$pims,
-                        sol.incl.cov = listIC$individual[wel]$sol.incl.cov,
-                        options = listIC$options
-                    )
-                }
-                else {
-                    listIC$individual <- listIC$individual[wel]
-                }
-            }
-            else {
-                error <- listIC$sol.incl.cov[1, 1] < sol.cons
-            }
-
-            if (error) {
-                admisc::stopError(
-                    "There are no solutions, given these constraints.",
-                    ... = ...
-                )
-            }
-
-        }
-
         listIC$options$show.cases <- show.cases
 
         output$pims <- listIC$pims
@@ -811,8 +784,7 @@
             dir.exp <- verify.dir.exp(
                 recdata, outcome, conditions, noflevels, dir.exp, enter, level.values
             )
-            no.assumptions <- identical(dir.exp, matrix(0L, ncol = length(conditions))) ||
-                all(vapply(output$SA, is.null, logical(1)))
+            no.assumptions <- all(vapply(output$SA, is.null, logical(1)))
 
             if (no.assumptions) {
                 ECmat <- as.data.frame(matrix(ncol = length(conditions), nrow = 0))
@@ -1019,53 +991,6 @@
 }
 
 
-`restoreSolutionLevels` <- function(output, levels) {
-    restore <- function(x) recodeLevelExpressions(x, levels, restore = TRUE)
-    restoreChart <- function(x) {
-        rownames(x) <- restore(rownames(x))
-        primes <- attr(x, "PI", exact = TRUE)
-        if (!is.null(primes)) {
-            rownames(primes) <- restore(rownames(primes))
-            attr(x, "PI") <- primes
-        }
-        return(x)
-    }
-    restoreRows <- function(x) {
-        for (condition in intersect(colnames(x), names(levels))) {
-            x[, condition] <- recodeCondition(x[, condition], levels[[condition]], restore = TRUE)
-        }
-        return(x)
-    }
-
-    output$initials <- restore(output$initials)
-    output$solution <- lapply(output$solution, restore)
-    output$essential <- restore(output$essential)
-    rownames(output$primes) <- restore(rownames(output$primes))
-    output$PIchart <- restoreChart(output$PIchart)
-
-    if (length(output$SA)) {
-        output$SA <- lapply(output$SA, restoreRows)
-    }
-    for (i in seq_along(output$i.sol)) {
-        branch <- output$i.sol[[i]]
-        branch$solution <- lapply(branch$solution, restore)
-        branch$essential <- restore(branch$essential)
-        branch$c.sol <- restore(branch$c.sol)
-        branch$p.sol <- restore(branch$p.sol)
-        rownames(branch$primes) <- restore(rownames(branch$primes))
-        branch$PIchart <- restoreChart(branch$PIchart)
-        branch$EC <- restoreRows(branch$EC)
-        branch$DC <- restoreRows(branch$DC)
-        output$i.sol[[i]] <- branch
-    }
-    return(output)
-}
-
-
-
-
-
-
 `minimizeLoop` <-
 function(...) {
 
@@ -1085,8 +1010,6 @@ function(...) {
     return(structure(minimize.list, class = "QCA_loopmin"))
 
 }
-
-
 
 
 `eqmcc` <- function(...) {

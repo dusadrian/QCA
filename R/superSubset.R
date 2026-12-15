@@ -24,7 +24,7 @@
     mv <- isTRUE(dots$mv)
 
     outcome <- admisc::recreate(substitute(outcome), colnames(data))
-    conditions <- admisc::recreate(substitute(conditions), colnames(data))
+    conditions <- resolveConditionNames(substitute(conditions), colnames(data), parent.frame())
 
     # Unlike pof() where the outcome can be a vector, here it MUST be a column name
     # TO DO: perhaps extend to vectors as well, but be careful if the input is an
@@ -104,21 +104,10 @@
     if (identical(conditions, "")) {
         conditions <- names(data)[-which(names(data) == funargs$outcome)]
     }
-    else {
-        conditions <- admisc::splitstr(conditions)
-    }
 
 
     verify.data(data, funargs$outcome, conditions)
 
-    if (length(conditions) == 1) {
-        if (grepl(":", conditions)) {
-            # they are already verified as existing columns
-            nms <- colnames(data)
-            cs <- unlist(strsplit(conditions, split = ":"))
-            conditions <- nms[seq(which(nms == cs[1]), which(nms == cs[2]))]
-        }
-    }
     if (
         !(
             nec(relation) |

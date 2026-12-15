@@ -135,28 +135,12 @@
 
 
 
-    conditions <- admisc::recreate(substitute(conditions), colnames(data))
+    conditions <- resolveConditionNames(substitute(conditions), colnames(data), parent.frame())
 
     if (identical(conditions, "")) {
         conditions <- setdiff(colnames(data), outcome.columns)
         if (!length(conditions)) {
             admisc::stopError("Specify conditions separate from the outcome.")
-        }
-    }
-
-    if (length(conditions) == 1 && is.character(conditions)) {
-        conditions <- admisc::splitstr(conditions)
-        if (any(grepl(":", conditions))) {
-            if (length(conditions) > 1) {
-                admisc::stopError("Only one sequence of conditions allowed.")
-            }
-
-            ends <- strsplit(conditions, ":", fixed = TRUE)[[1]]
-            positions <- match(ends, colnames(data))
-            if (length(positions) != 2 || anyNA(positions)) {
-                admisc::stopError("Conditions not found in the data.")
-            }
-            conditions <- colnames(data)[seq(positions[1], positions[2])]
         }
     }
 

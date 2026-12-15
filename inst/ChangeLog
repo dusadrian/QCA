@@ -20,6 +20,11 @@ Version 3.27
       totals for each term
     o New: function caseDiagnostics() for both necessity and sufficiency,
       including comparison of relations or calibrations by case ID in one call
+    o Changed: superSubset() now uses the inclusion threshold to first
+      determine necessity, then apply non-redundancy, and only after establish
+      empirical relevance using cov.cut and ron.cut. It was previously
+      establishing necessity (incl.cut) and minimum coverage (cov.cut)
+      simultaneously to filter out expressions
 
 Version 3.26
     o Improved: faster minimization and prime implicant chart solving. QCA

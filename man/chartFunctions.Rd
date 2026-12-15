@@ -40,8 +40,10 @@ solveChart(chart, row.dom = FALSE, all.sol = FALSE, depth = NULL, max.comb = 0,
         leave out some equally small solutions.}
   \item{all.sol}{Set to \code{TRUE} to include larger solutions in which
         every prime implicant is needed to cover the chart.}
-  \item{depth}{Accepted for compatibility with older calls.
-        Changing it has no effect in \code{solveChart()}.}
+  \item{depth}{With \code{all.sol = TRUE}, the maximum number of prime
+        implicants per solution. Omit it to include irredundant solutions
+        of every size. If fewer terms are requested than are needed to
+        cover the chart, all smallest solutions are returned.}
   \item{max.comb}{Numeric, to stop searching for solutions (see Details).}
   \item{first.min}{Logical, to return only the very first minimal solution (see
         Details).}
@@ -69,7 +71,10 @@ The default search returns all the smallest solutions. Use
 \code{first.min = TRUE} when one is enough. Use \code{all.sol = TRUE} to
 also find larger solutions that would leave a configuration uncovered if
 any of their terms were removed. This uses the whole chart, even when
-\code{row.dom = TRUE}, and can take longer on large charts.
+\code{row.dom = TRUE}, and can take longer on large charts. For example,
+if the smallest solution needs two prime implicants,
+\code{all.sol = TRUE, depth = 3} returns every irredundant solution
+with two or three terms.
 
 When searching for the smallest solutions, \code{max.comb} limits how many
 combinations to check, in billions. For example, \code{max.comb = 0.001}

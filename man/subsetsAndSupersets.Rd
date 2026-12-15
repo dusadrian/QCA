@@ -26,8 +26,10 @@ findSupersets(input, noflevels = NULL, ...)
   \item{data}{A data frame with crisp (binary and multi-value) or fuzzy
         causal conditions}
   \item{outcome}{The name of the outcome.}
-  \item{conditions}{A string containing the conditions' names,
-        separated by commas.}
+  \item{conditions}{Column names, supplied as bare names in \code{c()}, a character
+        vector, or a comma-separated string. A single range such as
+        \code{DEV:IND} selects consecutive columns in dataset order.
+        A bare column name takes precedence over a same-named caller variable.}
   \item{relation}{The set relation to \bold{\code{outcome}}, either
         \bold{\code{"necessity"}}, \bold{\code{"sufficiency"}},
         \bold{\code{"necsuf"}} or \bold{\code{"sufnec"}}. Partial
