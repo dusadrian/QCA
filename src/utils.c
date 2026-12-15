@@ -5,6 +5,7 @@
 #include <float.h> // for DBL_EPSILON
 #include <math.h>
 #include <limits.h>
+#include <string.h>
 #include "utils.h"
 
 
@@ -341,14 +342,17 @@ void get_noflevels(
 ) {
     for (int c = 0; c < nconds; c++) {
         noflevels[c] = 0; // initiate with 0
-        
+        int temporal = 0;
+
         for (int r = 0; r < ttrows; r++) {
+            if (p_tt[c * ttrows + r] == -1) temporal = 1;
             if (noflevels[c] < p_tt[c * ttrows + r]) {
                 noflevels[c] = p_tt[c * ttrows + r];
             }
         }
 
-        noflevels[c] += 1; // add 1 because if the biggest number is 2 then it has three levels: 0, 1 and 2
+        // The projection radix must cover every value from -1 through the maximum.
+        noflevels[c] += 1 + temporal;
 
         if (noflevels[c] == 1) {
             // no conditions ever has less than two levels
@@ -403,20 +407,22 @@ void get_row_codes(
         product *= levels;
     }
 
-    for (int r = 0; r < posrows; r++) {
-        decpos[r] = 0;
-        for (int c = 0; c < k; c++) {
-            decpos[r] += posmat[tempk[c] * posrows + r] * mbase[c];
-        }
+    /* The first weight is one. Accumulate contiguous columns so each
+     * pass over the rows uses a single condition and weight. */
+    memcpy(decpos, posmat + (size_t)tempk[0] * posrows, (size_t)posrows * sizeof(int));
+    if (negrows) {
+        memcpy(decneg, negmat + (size_t)tempk[0] * negrows, (size_t)negrows * sizeof(int));
     }
-
-    for (int r = 0; r < negrows; r++) {
-        decneg[r] = 0;
-        for (int c = 0; c < k; c++) {
-            decneg[r] += negmat[tempk[c] * negrows + r] * mbase[c];
-        }
+    for (int c = 1; c < k; c++) {
+        const int *on = posmat + (size_t)tempk[c] * posrows;
+        const int *off = negmat + (size_t)tempk[c] * negrows;
+        int weight = mbase[c];
+        for (int r = 0; r < posrows; r++) decpos[r] += weight * on[r];
+        for (int r = 0; r < negrows; r++) decneg[r] += weight * off[r];
     }
 }
+
+enum { PROJECTION_CODES = 256 };
 
 void get_uniques(
     const int posrows,
@@ -425,7 +431,23 @@ void get_uniques(
     Rboolean possiblePI[],
     int possiblePIrows[]
 ) {
-    for (int r = 1; r < posrows; r++) {
+    /* Row zero is already present. Keep first occurrences in input order,
+     * continuing with comparisons if a code outgrows the local table. */
+    int r = 1;
+    if (posrows >= 4 && (unsigned)decpos[0] < PROJECTION_CODES) {
+        unsigned char seen[PROJECTION_CODES] = {0};
+        seen[decpos[0]] = 1;
+        for (; r < posrows; r++) {
+            unsigned code = decpos[r];
+            if (code >= PROJECTION_CODES) break;
+            if (seen[code]) continue;
+            seen[code] = 1;
+            possiblePIrows[*found] = r;
+            possiblePI[*found] = true;
+            (*found)++;
+        }
+    }
+    for (; r < posrows; r++) {
         int prev = 0;
         Rboolean unique = true; // boolean flag, assume the row is unique
         while (prev < *found && unique) {
@@ -450,6 +472,40 @@ void verify_possible_PI(
     const int decpos[],
     const int decneg[]
 ) {
+    if (compare >= 3 && negrows >= 4) {
+        int i = 0;
+        while (i < compare && (unsigned)decpos[possiblePIrows[i]] < PROJECTION_CODES) i++;
+        if (i == compare) {
+            /* With many negatives, stop as soon as every candidate has
+             * been excluded. The positive projections are distinct. */
+            if (negrows > 16 * compare) {
+                unsigned short index[PROJECTION_CODES] = {0};
+                for (i = 0; i < compare; i++) index[decpos[possiblePIrows[i]]] = i + 1;
+                for (int j = 0; j < negrows && *found; j++) {
+                    unsigned code = decneg[j];
+                    if (code >= PROJECTION_CODES || !index[code]) continue;
+                    i = index[code] - 1;
+                    if (possiblePI[i]) {
+                        possiblePI[i] = false;
+                        (*found)--;
+                    }
+                }
+                return;
+            }
+            unsigned char excluded[PROJECTION_CODES] = {0};
+            for (int j = 0; j < negrows; j++) {
+                unsigned code = decneg[j];
+                if (code < PROJECTION_CODES) excluded[code] = 1;
+            }
+            for (i = 0; i < compare; i++) {
+                if (possiblePI[i] && excluded[decpos[possiblePIrows[i]]]) {
+                    possiblePI[i] = false;
+                    (*found)--;
+                }
+            }
+            return;
+        }
+    }
     for (int i = 0; i < compare; i++) {
         int j = 0;
         while (j < negrows && possiblePI[i]) {

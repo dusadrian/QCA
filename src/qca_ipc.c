@@ -5,7 +5,7 @@
 #include "qca_certify.h"
 #include "native_sat/native_sat_support.h"
 
-enum { IPC_GROUPS = 256, IPC_RESIDUALS = 1024, IPC_OFF = 2048, IPC_PRIMES = 4096 };
+enum { IPC_GROUPS = 256, IPC_RESIDUALS = 1024, IPC_OFF = 2048 };
 
 typedef struct {
     NsatBudget budget;
@@ -15,7 +15,7 @@ typedef struct {
     int count, degree[64], order[64], blocked[IPC_GROUPS];
     uint64_t path[64], solution[64], residual[IPC_RESIDUALS];
     int residuals;
-    uint64_t support[IPC_PRIMES], covered[IPC_PRIMES];
+    uint64_t support[QCA_IPC_PRIMES], covered[QCA_IPC_PRIMES];
     int added;
 } IpcChart;
 
@@ -210,7 +210,7 @@ static bool separate(IpcChart *s, uint64_t anchor, uint64_t available,
     for (int j = 0; j < s->added; ++j) {
         if (s->support[j] == support && s->covered[j] == rows) return true;
     }
-    if (s->added == IPC_PRIMES) return false;
+    if (s->added == QCA_IPC_PRIMES) return false;
     s->support[s->added] = support;
     s->covered[s->added++] = rows;
     return true;

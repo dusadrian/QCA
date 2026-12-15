@@ -128,7 +128,15 @@ function(data, ...) {
             )
         }
         
-        # determine if it's a valid QCA dataframe
+        # Numeric memberships cannot contain temporal text codes.
+        memberships <- vapply(data, function(x) {
+            is.numeric(x) && !is.object(x) && !all(is.na(x)) &&
+                all(x >= 0 & x <= 1, na.rm = TRUE)
+        }, logical(1))
+        if (all(memberships)) {
+            return(invisible(NULL))
+        }
+
         checkNumUncal <- lapply(data, function(x) {
             # making sure it's not a temporal QCA column
             is_x_factor <- is.factor(x)
@@ -530,6 +538,19 @@ function(data, outcome = "", conditions = "", explain = "",
             }
         }
         
+        # Distinct binary literals cannot absorb or cancel one another.
+        if (
+            !oldway && !multivalue && !length(level.values) &&
+            all(noflevels == 2L) && all(grepl("^~?[A-Z][A-Za-z0-9_.]*$", dir.exp))
+        ) {
+            columns <- match(sub("^~", "", dir.exp), conditions)
+            if (!anyNA(columns) && !anyDuplicated(columns)) {
+                expected <- matrix(0L, nrow = length(columns), ncol = length(conditions))
+                expected[cbind(seq_along(columns), columns)] <- 2L - startsWith(dir.exp, "~")
+                return(expected[order(columns), , drop = FALSE])
+            }
+        }
+
         dir.exp <- paste(dir.exp, collapse = "+") # just in case it's a vector
         
         if (!multivalue) {

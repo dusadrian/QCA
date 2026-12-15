@@ -27,17 +27,20 @@
     }
 
     noflevels <- model$tt$noflevels
-    snames <- model$tt$options$conditions
+    conditions <- model$tt$options$conditions
+    snames <- conditions
     if (model$tt$options$use.letters) {
-        snames <- LETTERS[seq(length(snames))]
+        snames <- colnames(model$primes)
     }
     level.values <- model$tt$level.values
     fit.data <- model$tt$initial.data
     if (length(level.values)) {
         fit.data[names(level.values)] <- model$tt$recoded.data[names(level.values)]
-        conditions <- model$tt$options$conditions
-        names(fit.data)[match(conditions, names(fit.data))] <- snames
         names(level.values) <- snames[match(names(level.values), conditions)]
+    }
+    if (model$tt$options$use.letters) {
+        fit.data <- fit.data[, conditions, drop = FALSE]
+        names(fit.data) <- snames
     }
     fit.theory <- recodeLevelExpressions(theory, level.values)
 
@@ -203,7 +206,7 @@
         intersections <- recodeLevelExpressions(intersections, level.values, restore = TRUE)
         names(intersections) <- intnms
 
-        if (length(level.values)) {
+        if (length(level.values) || grepl(mvregexp, model$tt$options$outcome)) {
             recdata <- model$tt$recoded.data
             fitted.outcome <- as.numeric(recdata[[ncol(recdata)]])
             neg.out <- FALSE

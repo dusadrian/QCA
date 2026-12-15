@@ -394,6 +394,91 @@ static int qca_enum_search(QCAEnum *s, int start, int end, QCAEnumPart *part) {
     return 1;
 }
 
+/* Each row owns a sorted list of the PIs covering just that row. */
+static int qca_enum_lower_bound(const int *indices, int lo, int hi, int start) {
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (indices[mid] < start) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/* Extend an increasing prefix only while every remaining row still has
+ * a choice. Visiting PI indices in order gives the final matrix order. */
+static void qca_enum_choices(QCAEnum *s, int start, int depth, uint64_t todo,
+                             const int *offset) {
+    const int *indices = s->partial;
+    if (!(todo & (todo - 1))) {
+        int row = __builtin_ctzll(todo);
+        int end = offset[row + 1];
+        int first = qca_enum_lower_bound(indices, offset[row], end, start);
+        for (int i = first; i < end; ++i) {
+            if ((s->count & 1023) == 0) R_CheckUserInterrupt();
+            s->chosen[depth] = indices[i] + 1;
+            memcpy(s->output + s->count * s->k, s->chosen, (size_t)s->k * sizeof(int));
+            ++s->count;
+        }
+        return;
+    }
+
+    int stop = s->cols - 1;
+    for (uint64_t rows = todo; rows; rows &= rows - 1) {
+        int row = __builtin_ctzll(rows);
+        int last = indices[offset[row + 1] - 1];
+        if (last < stop) stop = last;
+    }
+    int skipped = 0;
+    for (int c = start; c <= stop; ++c) {
+        if (!(s->masks[c] & todo)) {
+            if (++skipped < 4) continue;
+            /* A large group may already be covered. Jump to the earliest
+             * remaining PI instead of rescanning the group for each prefix. */
+            int first = stop;
+            for (uint64_t rows = todo; rows; rows &= rows - 1) {
+                int row = __builtin_ctzll(rows);
+                int i = qca_enum_lower_bound(indices, offset[row], offset[row + 1], c);
+                if (indices[i] < first) first = indices[i];
+            }
+            c = first;
+        }
+        skipped = 0;
+        s->chosen[depth] = c + 1;
+        qca_enum_choices(s, c + 1, depth + 1, todo ^ s->masks[c], offset);
+    }
+}
+
+/* With one bit per PI and k equal to the row count, every solution
+ * chooses exactly one PI per row, including all tied alternatives. */
+static int qca_enum_product(QCAEnum *s) {
+    if (s->words != 1 || s->rows != s->k || s->k < 2) return 0;
+    int sizes[64] = {0}, offset[65] = {0}, next[64];
+    for (int c = 0; c < s->cols; ++c) {
+        if ((c & 4095) == 0) R_CheckUserInterrupt();
+        uint64_t hit = s->masks[c];
+        if (!hit || (hit & (hit - 1))) return 0;
+        ++sizes[__builtin_ctzll(hit)];
+    }
+    size_t count = 1;
+    for (int r = 0; r < s->k; ++r) {
+        if (!sizes[r] || count > (size_t)INT_MAX / s->k / sizes[r]) return 0;
+        count *= sizes[r];
+        next[r] = offset[r];
+        offset[r + 1] = offset[r] + sizes[r];
+    }
+    if (count > SIZE_MAX / sizeof(int) / s->k) return 0;
+
+    s->partial = R_Calloc(s->cols, int);
+    for (int c = 0; c < s->cols; ++c) {
+        if ((c & 4095) == 0) R_CheckUserInterrupt();
+        int row = __builtin_ctzll(s->masks[c]);
+        s->partial[next[row]++] = c;
+    }
+    s->output = R_Calloc(count * s->k, int);
+    qca_enum_choices(s, 0, 0, UINT64_MAX >> (64 - s->k), offset);
+    return 1;
+}
+
 static SEXP qca_enum_run(void *data) {
     QCAEnum *s = (QCAEnum *)data;
     size_t levels = (size_t)s->k + 1;
@@ -401,11 +486,7 @@ static SEXP qca_enum_run(void *data) {
         levels > SIZE_MAX / sizeof(uint64_t) / (size_t)s->words ||
         (size_t)s->cols > SIZE_MAX / sizeof(uint64_t) / (size_t)s->words)
         error("Model enumeration workspace is too large.");
-    s->frames = R_Calloc(levels, QCAEnumFrame);
-    s->active = R_Calloc(levels * s->cols, unsigned char);
-    s->packed = R_Calloc(s->cols, unsigned char);
     s->masks = R_Calloc((size_t)s->cols * s->words, uint64_t);
-    s->uncovered = R_Calloc(levels * s->words, uint64_t);
     s->chosen = R_Calloc(s->k, int);
     for (int c = 0; c < s->cols; ++c) {
         if ((c & 1023) == 0) R_CheckUserInterrupt();
@@ -413,6 +494,15 @@ static SEXP qca_enum_run(void *data) {
             if (s->chart[(size_t)c * s->rows + r])
                 s->masks[(size_t)c * s->words + (r >> 6)] |= UINT64_C(1) << (r & 63);
     }
+    if (qca_enum_product(s)) {
+        s->complete = 1;
+        return R_NilValue;
+    }
+
+    s->frames = R_Calloc(levels, QCAEnumFrame);
+    s->active = R_Calloc(levels * s->cols, unsigned char);
+    s->packed = R_Calloc(s->cols, unsigned char);
+    s->uncovered = R_Calloc(levels * s->words, uint64_t);
     for (int r = 0; r < s->rows; ++r)
         s->uncovered[r >> 6] |= UINT64_C(1) << (r & 63);
     memset(s->active, 1, (size_t)s->cols);

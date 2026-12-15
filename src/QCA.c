@@ -1922,24 +1922,14 @@ SEXP C_pof(SEXP x, SEXP y, SEXP nec) {
 
     // x is a matrix of membership scores
     // y is the outcome, a vector of length equal to the nrows(x)
-    SEXP pmin, max_ec;
-    SEXP usage = PROTECT(allocVector(VECSXP, 5));
-    SET_VECTOR_ELT(usage, 0, x = coerceVector(x, REALSXP));
-    SET_VECTOR_ELT(usage, 1, y = coerceVector(y, REALSXP));
-
+    PROTECT(x = coerceVector(x, REALSXP));
+    PROTECT(y = coerceVector(y, REALSXP));
     double *p_x = REAL(x);
     double *p_y = REAL(y);
-
     int nrows_x = nrows(x);
     int ncols_x = ncols(x);
-
-    // intersection (min) between each condition and the outcome
-    SET_VECTOR_ELT(usage, 2, pmin = allocMatrix(REALSXP, nrows_x, ncols_x));
-    double *p_pmin = REAL(pmin);
-
-    // union (max) of all columns _e_xcept the _c_urrent one
-    SET_VECTOR_ELT(usage, 3, max_ec = allocMatrix(REALSXP, nrows_x, ncols_x));
-    double *p_max_ec = REAL(max_ec);
+    int necessity = LOGICAL(nec)[0];
+    double *intersection = (double *) R_alloc(ncols_x, sizeof(double));
 
     // sum of the outcome
     double sum_y = 0;
@@ -1969,53 +1959,53 @@ SEXP C_pof(SEXP x, SEXP y, SEXP nec) {
         sum_pmin_negy[c] = 0.0;
         sum_neg_pmin[c] = 0.0;
         sum_min_max_ec[c] = 0.0;
-        for (int r = 0; r < nrows_x; r++) {
-            p_max_ec[c * nrows_x + r] = 0.0;
-        }
     }
 
     for (int r = 0; r < nrows_x; r++) {
         sum_y += p_y[r];
+        double largest = 0.0;
+        double second = 0.0;
+
         for (int c = 0; c < ncols_x; c++) {
-            sum_x[c] += p_x[c * nrows_x + r];
-            sum_neg_x[c] += 1 - p_x[c * nrows_x + r];
-            p_pmin[c * nrows_x + r] = (p_x[c * nrows_x + r] < p_y[r]) ? p_x[c * nrows_x + r] : p_y[r];
-            sum_pmin[c] += p_pmin[c * nrows_x + r];
-            sum_neg_pmin[c] += 1 - p_pmin[c * nrows_x + r];
-            sum_pmin_negy[c] += (p_pmin[c * nrows_x + r] < (1 - p_y[r])) ? p_pmin[c * nrows_x + r] : (1 - p_y[r]);
-        }
-    }
-
-
-    // pairwise max of all other columns except the current one (and also except the last column)
-    for (int r = 0; r < nrows_x; r++) {
-        for (int c = 0; c < ncols_x - 1; c++) { // ncols_x - 1 because the last column is the union of all columns (entire expression)
-            for (int cu = 0; cu < ncols_x - 1; cu++) {
-                if (cu != c) {
-                    if (p_max_ec[c * nrows_x + r] < p_pmin[cu * nrows_x + r]) {
-                        p_max_ec[c * nrows_x + r] = p_pmin[cu * nrows_x + r];
+            double value = p_x[(R_xlen_t) c * nrows_x + r];
+            double overlap = value < p_y[r] ? value : p_y[r];
+            sum_x[c] += value;
+            sum_pmin[c] += overlap;
+            if (necessity) {
+                sum_neg_x[c] += 1 - value;
+                sum_neg_pmin[c] += 1 - overlap;
+            }
+            else {
+                sum_pmin_negy[c] += overlap < 1 - p_y[r] ? overlap : 1 - p_y[r];
+                // The last column is the entire expression, not a competing term.
+                if (c < ncols_x - 1) {
+                    intersection[c] = overlap;
+                    if (overlap > largest) {
+                        second = largest;
+                        largest = overlap;
+                    }
+                    else if (overlap > second) {
+                        second = overlap;
                     }
                 }
             }
         }
-    }
 
-    // sum of the pairwise min between the current column, the outcome and the previously computed pairwise max
-    // note: p_pmin already contains the pairwise min with the outcome
-    for (int r = 0; r < nrows_x; r++) {
-        for (int c = 0; c < ncols_x - 1; c++) {
-            sum_min_max_ec[c] += (p_pmin[c * nrows_x + r] < p_max_ec[c * nrows_x + r]) ? p_pmin[c * nrows_x + r]: p_max_ec[c * nrows_x + r];
+        if (!necessity) {
+            // Only a unique largest term needs the runner-up. All other terms
+            // overlap another term up to their own membership, including ties.
+            for (int c = 0; c < ncols_x - 1; c++) {
+                sum_min_max_ec[c] += intersection[c] < second ? intersection[c] : second;
+            }
         }
     }
 
-
-    SEXP inclcov;
-    SET_VECTOR_ELT(usage, 4, inclcov = allocMatrix(REALSXP, ncols_x, 4));
+    SEXP inclcov = PROTECT(allocMatrix(REALSXP, ncols_x, 4));
     double *p_inclcov = REAL(inclcov);
 
 
     for (int c = 0; c < ncols_x; c++) {
-        if (LOGICAL(nec)[0]) {
+        if (necessity) {
             // inclN
             p_inclcov[c] = sum_pmin[c] / sum_y;
             // RoN
@@ -2037,7 +2027,7 @@ SEXP C_pof(SEXP x, SEXP y, SEXP nec) {
     }
 
 
-    UNPROTECT(1);
+    UNPROTECT(3);
     return(inclcov);
 
 }

@@ -134,11 +134,23 @@ typedef struct {
     int **covered;
     int *foundPI;
     int *estimPI;
-    int increase;
+    int reserve;
     int *k_last_index;
     atomic_bool *resize_failed;
     qca_mutex merge_lock;
 } QCAPIGenerationContext;
+
+/* Keep the IPC proposal space available while using the smaller buffers.
+ * From 25,000 onwards use the original growth points and capacity checks. */
+static int pi_growth(int size, int reserve, int used, int added) {
+    size_t needed = (size_t)used + added;
+    if (size < 25000) {
+        if (needed <= (size_t)(size - reserve)) return 0;
+        if (needed <= 4096) return 4096 + reserve - size;
+        return 25000 - size;
+    }
+    return needed > (size_t)(size / 10) * 9 ? 25000 : 0;
+}
 
 static void qca_merge_thread_buffer(QCAPIGenerationContext *ctx, ThreadBuffer *tb) {
     qca_mutex_lock(&ctx->merge_lock);
@@ -147,24 +159,25 @@ static void qca_merge_thread_buffer(QCAPIGenerationContext *ctx, ThreadBuffer *t
         return;
     }
 
-    while ((double)(*ctx->foundPI + tb->found) / (double)*ctx->estimPI > 0.9) {
+    int increase;
+    while ((increase = pi_growth(*ctx->estimPI, ctx->reserve, *ctx->foundPI, tb->found))) {
         int size = *ctx->estimPI;
         if (
-            !resize_worker_buffer((void **)ctx->p_pichart, 1, ctx->increase, size, ctx->posrows) ||
-            !resize_worker_buffer((void **)ctx->p_implicants, 1, ctx->increase, size, ctx->nconds) ||
-            !resize_worker_buffer((void **)ctx->p_indx, 1, ctx->increase, size, ctx->nconds) ||
-            !resize_worker_buffer((void **)ctx->p_implicants_val, 2, ctx->increase, size, ctx->implicant_words) ||
-            !resize_worker_buffer((void **)ctx->p_implicants_pos, 2, ctx->increase, size, ctx->implicant_words) ||
-            !resize_worker_buffer((void **)ctx->p_ck, 1, ctx->increase, size, 1) ||
-            !resize_worker_buffer((void **)ctx->p_pichart_pos, 2, ctx->increase, size, ctx->pichart_words) ||
-            !resize_worker_buffer((void **)ctx->covered, 1, ctx->increase, size, 1) ||
-            !resize_byte_buffer(ctx->p_solver_active, ctx->increase, size)
+            !resize_worker_buffer((void **)ctx->p_pichart, 1, increase, size, ctx->posrows) ||
+            !resize_worker_buffer((void **)ctx->p_implicants, 1, increase, size, ctx->nconds) ||
+            !resize_worker_buffer((void **)ctx->p_indx, 1, increase, size, ctx->nconds) ||
+            !resize_worker_buffer((void **)ctx->p_implicants_val, 2, increase, size, ctx->implicant_words) ||
+            !resize_worker_buffer((void **)ctx->p_implicants_pos, 2, increase, size, ctx->implicant_words) ||
+            !resize_worker_buffer((void **)ctx->p_ck, 1, increase, size, 1) ||
+            !resize_worker_buffer((void **)ctx->p_pichart_pos, 2, increase, size, ctx->pichart_words) ||
+            !resize_worker_buffer((void **)ctx->covered, 1, increase, size, 1) ||
+            !resize_byte_buffer(ctx->p_solver_active, increase, size)
         ) {
             atomic_store_explicit(ctx->resize_failed, true, memory_order_release);
             qca_mutex_unlock(&ctx->merge_lock);
             return;
         }
-        *ctx->estimPI += ctx->increase;
+        *ctx->estimPI += increase;
     }
 
     for (int bf = 0; bf < tb->found; ++bf) {
@@ -325,8 +338,11 @@ static void qca_pi_generation_range(
             Memzero(value_bits, ctx->implicant_words);
             Memzero(&tb->implicants[base_imp], ctx->nconds);
             Memzero(&tb->indx[base_imp], ctx->nconds);
-            for (int c = 0; c < k; ++c) {
+            // A temporal don't-care cannot be selected as a literal.
+            int c = 0;
+            for (; c < k; ++c) {
                 int value = ctx->posmat[tempk[c] * ctx->posrows + frows[f]];
+                if (value < 0) break;
                 int tempc = value + 1;
                 int word = selected_word_index[c];
                 int bit = selected_bit_index[c];
@@ -335,6 +351,7 @@ static void qca_pi_generation_range(
                 tb->implicants[base_imp + tempk[c]] = tempc;
                 tb->indx[base_imp + c] = tempk[c] + 1;
             }
+            if (c < k) continue;
             int covsum = 0;
             unsigned int *coverage = &tb->pichart_pos[base_pic];
             Memzero(coverage, ctx->pichart_words);
@@ -444,13 +461,8 @@ void CCubes(const int p_tt[],          // the truth table
     };
     int checked_consistency_columns = -1;
 
-    // preallocating for an estimated large number of 1000 found PIs
-    // this number will be iteratively increased when the found PIs reach the upper limit
-    int estimPI = 25000;
-    int increase = 25000; // how much to increase the size of the arrays when needed
-
-    // p_pichart = malloc(posrows * estimPI * sizeof(int));
-    // memset(p_pichart, false, posrows * estimPI * sizeof(int));
+    int reserve = try_ipc ? QCA_IPC_PRIMES : 0;
+    int estimPI = reserve + 512;
     int *p_pichart = (int *) calloc((size_t) posrows * (size_t) estimPI, sizeof(int));
     // calloc() prefills all values with 0s
 
@@ -656,8 +668,11 @@ void CCubes(const int p_tt[],          // the truth table
                         value_bits[i] = 0U;
                     }
 
-                    for (int c = 0; c < k; c++) {
+                    // As in the parallel path, skip projections containing a don't-care.
+                    int c = 0;
+                    for (; c < k; c++) {
                         int value = posmat[tempk[c] * posrows + frows[f]];
+                        if (value < 0) break;
                         tempc[c] = value + 1;
                         // (+ 1 because 0 now signals a don't care)
 
@@ -667,6 +682,7 @@ void CCubes(const int p_tt[],          // the truth table
                         fixed_bits[word_index] |= (((1U << value_bit_width) - 1U) << bit_index);
                         value_bits[word_index] |= ((unsigned int)tempc[c] << bit_index);
                     }
+                    if (c < k) continue;
 
                     int covsum = 0;
                     int covered_rows[posrows];
@@ -752,7 +768,8 @@ void CCubes(const int p_tt[],          // the truth table
             if (tb->found > 0) {
                 {
                     if (!pi_resize_failed) {
-                        while ((double)(foundPI + tb->found) / (double)estimPI > 0.9) {
+                        int increase;
+                        while ((increase = pi_growth(estimPI, reserve, foundPI, tb->found))) {
                             if (
                                 !resize_worker_buffer((void**)&p_pichart,        1, increase, estimPI, posrows) ||
                                 !resize_worker_buffer((void**)&p_implicants,     1, increase, estimPI, nconds) ||
@@ -874,7 +891,7 @@ void CCubes(const int p_tt[],          // the truth table
                 .covered = &covered,
                 .foundPI = &foundPI,
                 .estimPI = &estimPI,
-                .increase = increase,
+                .reserve = reserve,
                 .k_last_index = k_last_index,
                 .resize_failed = &parallel_resize_failed
             };

@@ -73,8 +73,14 @@
         attributes(outcome) <- NULL
     }
 
+    arguments <- as.list(match.call())[-1L]
+    arguments <- arguments[intersect(names(arguments), c("setms", "outcome", "add"))]
+    if (is.data.frame(arguments$setms)) {
+        # do.call() can supply the complete membership table as a literal.
+        arguments$setms <- NULL
+    }
     funargs <- lapply(
-        lapply(match.call(), deparse)[-1],
+        lapply(arguments, deparse),
         function(x) gsub(paste0("'|\"|[[:space:]|", "\u00a0", "]"), "", x)
     )
 
@@ -196,15 +202,6 @@
         }
 
         data <- infodata$data
-
-        if (is.element("minimize", names(dots))) {
-            # the outcome is surely arranged in the last column
-            if (is.element("use.letters", names(dots))) {
-                if (dots$use.letters) {
-                    colnames(data)[seq(1, ncol(data) - 1)] <- LETTERS[seq(1, ncol(data) - 1)]
-                }
-            }
-        }
     }
 
     conditions <- outcomename <- ""
@@ -229,7 +226,7 @@
             )
         }
 
-        toverify <- pof_extract(setms, data = odata, ... = ...)
+        toverify <- pof_extract(setms, data = odata, info = infodata, ... = ...)
 
         if (!is.na(toverify$relation)) {
             relation <- toverify$relation
@@ -238,94 +235,33 @@
         conditions <- colnames(toverify$condmtrx)
         source.columns <- conditions
         if (identical(toverify$outmtrx, NA)) {
-
             if (missing(outcome)) {
-                admisc::stopError(
-                    "Expression without outcome.", ... = ...
-                )
-                # outcome <- "Y" # a generic name in case nothing else is found
+                admisc::stopError("Expression without outcome.", ... = ...)
             }
-
-            temp <- subset(
-                data,
-                select = which(
-                    is.element(
-                        colnames(data),
-                        conditions
-                    )
-                )
-            )
-
-            verify.qca(temp)
-
-            # return(list(expression = toverify$expression, data = temp))
-            setms <- admisc::compute(
-                toverify$expression,
-                data = temp,
-                separate = TRUE
-            )
-
-            if (!toverify$multivalue & is.data.frame(setms)) {
-                colnames(setms) <- admisc::trimstr(
-                    unlist(strsplit(toverify$oexpr, split = "\\+"))
-                )
-            }
-
-            # data <- data[, which(is.element(colnames(data), conditions)), drop = FALSE]
             funargs$setms <- toverify$expression
-
         }
         else {
-
-            # here, the outcome was already verified by function extract()
-            # that is part of the data
             outcomename <- colnames(toverify$outmtrx)
             source.columns <- union(source.columns, outcomename)
-
-            temp <- subset(
-                data,
-                select = which(
-                    is.element(
-                        colnames(data),
-                        c(conditions, outcomename)
-                    )
-                )
-            )
-
-            verify.qca(temp)
-
-            # return(list(expression = toverify$expression, data = data[, -which(colnames(data) == outcomename)]))
-            expression <- toverify$expression
-            setms <- admisc::compute(expression, data = temp, separate = TRUE)
-
-            if (!toverify$multivalue & is.data.frame(setms)) {
-                colnames(setms) <- admisc::trimstr(
-                    unlist(strsplit(toverify$oexpr, split = "\\+"))
-                )
-            }
-
             funargs$setms <- paste(
-                paste(
-                    unlist(toverify$expression),
-                    collapse = "+"
-                ),
-                ifelse(
-                    toverify$relation == "suf",
-                    "->",
-                    "<-"
-                ),
+                toverify$expression,
+                ifelse(toverify$relation == "suf", "->", "<-"),
                 rownames(toverify$outmtrx)
             )
-
-            # outcome <- as.numeric(is.element(data[, colnames(toverify$outcome)[1]], admisc::splitstr(toverify$outcome[1, 1])))
-
-            expression <- rownames(toverify$outmtrx)[1]  # [1] is redundant of course, but just in case
-            outcome <- admisc::compute(expression, data = temp)
-
             checkoutcome <- FALSE
-
         }
 
+        temp <- data[is.element(names(data), source.columns)]
+        verify.qca(temp)
+        setms <- pof_evaluate(toverify$expression, toverify$condmtrx, temp)
+        if (!toverify$multivalue && is.data.frame(setms)) {
+            names(setms) <- strsplit(toverify$oexpr, "+", fixed = TRUE)[[1L]]
+        }
+
+        if (!checkoutcome) {
+            expression <- rownames(toverify$outmtrx)[1L]
+            outcome <- pof_evaluate(expression, toverify$outmtrx, temp, separate = FALSE)
+        }
 
         if (is.vector(setms)) {
             setms <- data.frame(setms)
@@ -396,6 +332,16 @@
 
             if (grepl("\\+|\\*", outcome)) {
                 outcome <- data[[outcomename]]
+            }
+            else if (
+                identical(outcome, outcomename) &&
+                grepl("^[A-Z][A-Za-z0-9_.]*$", outcome) &&
+                is.numeric(data[[outcomename]]) &&
+                all(data[[outcomename]] >= 0 & data[[outcomename]] <= 1) &&
+                (all(data[[outcomename]] == 0 | data[[outcomename]] == 1) ||
+                    !admisc::wholeNumeric(data[[outcomename]]))
+            ) {
+                outcome <- as.numeric(data[[outcomename]])
             }
             else {
                 outcome <- admisc::compute(outcome, data = data)
@@ -484,9 +430,9 @@
     }
 
     if (is.element("data.frame", class(setms))) {
-        for (i in seq(ncol(setms))) {
-            if (!is.numeric(setms[, i]) & admisc::possibleNumeric(setms[, i])) {
-                setms[, i] <- admisc::asNumeric(setms[, i])
+        for (i in seq_len(ncol(setms))) {
+            if (!is.numeric(setms[[i]]) && admisc::possibleNumeric(setms[[i]])) {
+                setms[[i]] <- admisc::asNumeric(setms[[i]])
             }
         }
 
@@ -498,7 +444,7 @@
 
         colnames(setms) <- gsub("[[:space:]]", "", colnames(setms))
 
-        if (identical(conditions, "")) {
+        if (identical(conditions, "") && !isTRUE(dots$minimize)) {
             conditions <- all.vars(parse(text = paste(colnames(setms), collapse = "+")))
         }
 
@@ -517,11 +463,9 @@
                         parse(text = sprintf("%s$tt", toverify)),
                         n = 1
                     )
-                    if (tt$options$use.letters) {
-                        conditions <- LETTERS[seq(length(conditions))]
-                    }
-                    else {
-                        conditions <- tt$options$conditions
+                    conditions <- tt$options$conditions
+                    if (tt$options$use.letters && any(nchar(conditions) > 1L)) {
+                        conditions <- LETTERS[seq_along(conditions)]
                     }
                 }
                 else {
@@ -596,8 +540,7 @@
         }
     }
 
-    result.list <- list()
-    x <- as.matrix(cbind(setms, fuzzyor(setms)))
+    x <- pof_matrix(setms)
 
     if (is.character(inf.test) & length(inf.test) == 1) {
         inf.test <- admisc::splitstr(inf.test)
@@ -616,39 +559,23 @@
         }
     }
 
-    incl.cov <- pof_measures(x, outcome, relation, inf.test, ic1, ic0)
-    result.list$incl.cov <- pof_term_rows(incl.cov, setms, relation, addexpression)
-
-    if (is.element("show.cases", names(dots))) {
-        if (dots$show.cases) {
-            result.list$incl.cov <- cbind(result.list$incl.cov, cases = dots$cases, stringsAsFactors = FALSE)
-        }
-    }
-
-
-    if (is.element("minimize", names(dots))) {
-        result.list$pims <- as.data.frame(setms)
-        result.list$sol.incl.cov <- incl.cov[nrow(incl.cov), 1:3]
-    }
-
-
-    if (is.element("solution.list", names(dots))) {
-        return(pof_solution_list(
-            result.list = result.list,
+    options <- c(
+        list(
             setms = setms,
             outcome = outcome,
+            data = data,
             relation = relation,
-            categories = categories,
             inf.test = inf.test,
             incl.cut = incl.cut,
             add = add,
-            use.labels = use.labels,
-            dots = dots,
-            data = data
-        ))
-    }
+            use.labels = use.labels
+        ),
+        dots)
 
-    result.list$categories <- categories
+    result.list <- pof_fit(x, options, categories, addexpression, ic1, ic0)
+    if (is.element("solution.list", names(dots))) {
+        return(result.list)
+    }
 
     if (!is.null(add)) {
         added <- pof_add_functions(
@@ -662,20 +589,8 @@
         )
         result.list$incl.cov <- added$incl.cov
         add <- added$add
+        result.list$options$add <- add
     }
-
-    result.list$options <- c(
-        list(
-            setms = setms,
-            outcome = outcome,
-            data = data,
-            relation = relation,
-            inf.test = inf.test,
-            incl.cut = incl.cut,
-            add = add,
-            use.labels = use.labels
-        ),
-        dots)
 
     if (!is.null(by)) {
         grouped <- vector("list", length(group.rows))
@@ -714,9 +629,46 @@
         }
     }
 
-    return(structure(result.list, class = "QCA_pof"))
-
+    return(result.list)
 }
+
+
+`pof_matrix` <- function(setms) {
+    # Each column already contains memberships. The final column is their union.
+    if (all(vapply(setms, function(x) is.numeric(x) || is.logical(x), logical(1)))) {
+        union <- do.call(pmax, unname(lapply(setms, as.vector)))
+        return(cbind(as.matrix(setms), union))
+    }
+    return(as.matrix(cbind(setms, fuzzyor(setms))))
+}
+
+
+`pof_fit` <- function(
+    x, options, categories, addexpression = FALSE, ic1 = 0.75, ic0 = 0.5
+) {
+    setms <- options$setms
+    relation <- options$relation
+    incl.cov <- pof_measures(x, options$outcome, relation, options$inf.test, ic1, ic0)
+    result <- list(incl.cov = pof_term_rows(incl.cov, setms, relation, addexpression))
+
+    if (is.element("show.cases", names(options)) && options$show.cases) {
+        result$incl.cov <- cbind(result$incl.cov, cases = options$cases, stringsAsFactors = FALSE)
+    }
+
+    if (is.element("minimize", names(options))) {
+        result$pims <- as.data.frame(setms)
+        result$sol.incl.cov <- incl.cov[nrow(incl.cov), 1:3]
+    }
+
+    if (is.element("solution.list", names(options))) {
+        return(pof_solution_list(result, options, categories, x))
+    }
+
+    result$categories <- categories
+    result$options <- options
+    return(structure(result, class = "QCA_pof"))
+}
+
 
 `pof_groups` <- function(by, data, n) {
     if (!is.null(data) && is.character(by) && length(by) == 1L) {
@@ -770,7 +722,7 @@
     return(fit)
 }
 
-`pof_extract` <- function(x, snames = "", data = NULL, ...) {
+`pof_extract` <- function(x, snames = "", data = NULL, info = NULL, ...) {
     if (grepl("<=>|<->", x)) {
         admisc::stopError(
             "Incorrect expression: relation can be either necessity or sufficiency.",
@@ -798,14 +750,23 @@
     xcopy <- x
 
     if (!multivalue) {
-        x[1] <- mvSOP(x[1], snames = snames, data = data)
+        if (!is.null(info) && length(x) <= 2L) {
+            parsed <- pof_binary(x, relation, info)
+            if (!is.null(parsed)) {
+                return(parsed)
+            }
+        }
+
+        x[1] <- mvSOP(x[1], snames = snames, data = data, .info = info)
         if (!is.na(x[2])) {
-            x[2] <- mvSOP(x[2], snames = snames, data = data)
+            x[2] <- mvSOP(x[2], snames = snames, data = data, .info = info)
         }
     }
 
     if (grepl("\\+|\\*", x[2])) {
+        # Keep the original term names and outcome aligned with the translation.
         x <- rev(x)
+        xcopy <- rev(xcopy)
         if (relation == "nec") {
             relation <- "suf"
         }
@@ -829,7 +790,7 @@
     outmtrx <- NA
 
     if (length(x) > 1) {
-        outmtrx <- validateNames(x[2], snames = snames, data = data)
+        outmtrx <- validateNames(x[2], snames = snames, data = data, .info = info)
     }
 
     if (!identical(outmtrx, NA)) {
@@ -839,10 +800,11 @@
 
         if (!is.null(data)) {
             data <- data[, -which(is.element(colnames(data), colnames(outmtrx))), drop = FALSE]
+            info <- NULL
         }
     }
 
-    condmtrx <- validateNames(x[1], snames = snames, data = data)
+    condmtrx <- validateNames(x[1], snames = snames, data = data, .info = info)
     if (!multivalue & is.data.frame(condmtrx)) {
         rownames(condmtrx) <- admisc::trimstr(unlist(strsplit(xcopy[1], split = "\\+")))
     }
@@ -884,59 +846,4 @@
     }
 
     return(incl.cov)
-}
-
-`pof_solution_list` <- function(result.list, setms, outcome, relation, categories, inf.test, incl.cut, add, use.labels, dots, data) {
-    solution.list <- dots$solution.list
-    length.solution <- length(solution.list)
-    individual <- vector("list", length = length.solution)
-
-    for (i in seq(length.solution)) {
-        individual[[i]] <- list()
-        temp <- setms[, solution.list[[i]], drop = FALSE]
-
-        incl.cov <- .Call("C_pof", as.matrix(cbind(temp, fuzzyor(temp))), outcome, nec(relation), PACKAGE = "QCA")
-        incl.cov[incl.cov < 0.0001] <- 0
-        incl.cov <- as.data.frame(incl.cov)
-
-        rownames(incl.cov) <- c(colnames(temp), "expression")
-
-        if (nec(relation)) {
-            colnames(incl.cov) <- c("inclN", "RoN", "covN", "covU")
-            incl.cov <- incl.cov[, -4]
-        }
-        else {
-            colnames(incl.cov) <- c("inclS", "PRI", "covS", "covU")
-            incl.cov[nrow(incl.cov), 4] <- NA
-        }
-
-        if (nrow(incl.cov) == 2 & suf(relation)) {
-            incl.cov[1, 4] <- NA
-        }
-
-        individual[[i]]$incl.cov <- incl.cov[-nrow(incl.cov), ]
-        individual[[i]]$sol.incl.cov <- incl.cov[nrow(incl.cov), 1:3]
-        individual[[i]]$pims <- as.data.frame(temp)
-    }
-
-    return(structure(list(
-        overall = result.list,
-        individual = individual,
-        essential = dots$essential,
-        pims = as.data.frame(setms),
-        relation = relation,
-        categories = categories,
-        options = c(
-            list(
-                setms = setms,
-                outcome = outcome,
-                data = data,
-                relation = relation,
-                inf.test = inf.test,
-                incl.cut = incl.cut,
-                add = add,
-                use.labels = use.labels
-            ),
-            dots)
-        ), class = "QCA_pof"))
 }

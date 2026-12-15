@@ -10,6 +10,11 @@
     metacall <- match.call()
     dots <- as.list(substitute(list(...)))[-1]
 
+    # Force the caller's logical flag before interpreting unquoted QCA names.
+    if (is.element("use.letters", names(dots))) {
+        dots$use.letters <- ...elt(match("use.letters", names(dots)))
+    }
+
     if (isTRUE(dots$categorical)) { # backwards compatibility
         use.labels <- TRUE
         dots$categorical <- NULL
@@ -342,6 +347,12 @@
     noflevels <- tt$noflevels
     mbaseplus <- rev(c(1, cumprod(rev(noflevels + 1))))[-1]
 
+    # truthTable() numbers a temporal don't-care after the ordinary levels.
+    # Keep that slot for row numbers, but use zero in implicant matrices.
+    temporal <- which(vapply(recdata[conditions], function(x) any(x == -1), logical(1)))
+    row.levels <- noflevels
+    row.levels[temporal] <- row.levels[temporal] + 1L
+
     # check if the column names are not already letters
     alreadyletters <- sum(nchar(colnames(recdata)[-ncol(recdata)])) == ncol(recdata) - 1
 
@@ -363,20 +374,24 @@
     # }
 
     pos.incl <- unique(c(explain, include)) # here "include" may contain contradictions; missings are irrelevant as they were already erased
-    subset.tt <- ttrownms[is.element(tt$tt[, "OUT"], explain)]
+    explained <- is.element(tt$tt[, "OUT"], explain)
+    subset.tt <- ttrownms[explained]
     subset.pos <- is.element(tt$tt[, "OUT"], pos.incl)
 
-
-    pos.matrix <- as.matrix(tt$tt[subset.pos, seq(length(noflevels))])
-    # fixes bug reported by Ben Gibson, 17.05.2016
-    rownames(pos.matrix) <- configurationRows(pos.matrix, noflevels)
-    # was rownames(pos.matrix) <- tt$indexes[subset.tt]
-    pos.matrix <- pos.matrix + 1
-
-    neg.matrix <- as.matrix(tt$tt[!is.element(tt$tt[, "OUT"], pos.incl), seq(length(noflevels))])
-    neg.matrix <- matrix(as.numeric(neg.matrix), ncol = length(noflevels)) + 1
-    negative.rows <- configurationRows(neg.matrix - 1, noflevels)
-    rownames(neg.matrix) <- negative.rows
+    configurations <- as.matrix(tt$tt[, seq_along(noflevels), drop = FALSE])
+    if (length(temporal)) {
+        rows <- ttrownms
+        if (prod(row.levels) < 1e15) {
+            rows <- as.numeric(rows)
+        }
+    }
+    else {
+        rows <- configurationRows(configurations, noflevels)
+    }
+    rownames(configurations) <- rows
+    negative.rows <- rows[!subset.pos]
+    pos.matrix <- configurations[subset.pos, , drop = FALSE] + 1
+    neg.matrix <- configurations[!subset.pos, , drop = FALSE] + 1
 
     if (sum(subset.pos) == 0) {
         admisc::stopError(
@@ -385,9 +400,7 @@
         )
     }
 
-    inputt <- as.matrix(tt$tt[is.element(ttrownms, subset.tt), seq(length(noflevels)), drop = FALSE])
-    rownames(inputt) <- configurationRows(inputt, noflevels)
-    inputt <- inputt + 1
+    inputt <- configurations[explained, , drop = FALSE] + 1
 
     # when excluding remainders and number of conditions > 7, the "cases" component
     # is larger than the "indexes" component (there are more 0s in the "OUT" column)
@@ -449,12 +462,9 @@
 
     collapse <- "*"
 
-    changed <- FALSE
-
     # if not already letters and user specifies using letters for conditions, change it
     if (use.letters & !alreadyletters) {
         colnms <- LETTERS[seq(ncol(inputt))]
-        changed <- TRUE
     }
     else {
         colnms <- colnames(recdata[, seq(ncol(inputt)), drop = FALSE])
@@ -528,10 +538,14 @@
         if (method == "QMC") {
             expressions <- .Call(
                 "C_QMC",
-                createMatrix(noflevels)[-output$negatives, , drop = FALSE] + 1,
-                noflevels,
+                createMatrix(row.levels)[-output$negatives, , drop = FALSE] + 1,
+                row.levels,
                 PACKAGE = "QCA"
             )
+            # The extra slot can never be a literal in a solution.
+            for (j in temporal) {
+                expressions <- expressions[expressions[, j] != row.levels[j], , drop = FALSE]
+            }
             admisc::setColnames(expressions, colnames(inputt))
         }
         else if (method == "eQMC") {
@@ -642,103 +656,60 @@
     output$options$curly       <- curly
     output$options$use.labels  <- use.labels
 
-    # produce inclusion and coverage even if not specifically required, the printing function will deal with it
-    # same with show cases
-    expr.cases <- rep(NA, nrow(p.sol$reduced$expressions))
-
-    tt.rows <- admisc::writePIs(
-        impmat = inputt,
-        mv = mv,
-        collapse = collapse
-    )
-
-    if (any(grepl("[*]", rownames(p.sol$reduced$expressions)))) {
-        if (use.letters) {
-            mtrxlines <- makeChart(
-                primes = rownames(p.sol$reduced$expressions),
-                snames = LETTERS[seq(length(conditions))],
-                configs = tt.rows,
-                mv = mv,
-                noflevels = noflevels
-            )
-        }
-        else {
-            mtrxlines <- makeChart(
-                primes = rownames(p.sol$reduced$expressions),
-                snames = conditions,
-                configs = tt.rows,
-                mv = mv,
-                noflevels = noflevels
-            )
-        }
-    }
-    else {
-        if (use.letters) {
-            mtrxlines <- makeChart(
-                primes = rownames(p.sol$reduced$expressions),
-                configs = tt.rows,
-                snames = LETTERS[seq(length(conditions))],
-                mv = mv,
-                noflevels = noflevels
-            )
-        }
-        else {
-            mtrxlines <- makeChart(
-                primes = rownames(p.sol$reduced$expressions),
-                configs = tt.rows,
-                snames = conditions,
-                mv = mv,
-                noflevels = noflevels
-            )
-        }
-    }
-
-    colnames(mtrxlines) <- colnames(p.sol$reduced$mtrx) <- rownms
-
-    for (l in seq(length(expr.cases))) {
-        expr.cases[l] <- paste(inputcases[mtrxlines[l, ]], collapse="; ")
-    }
-
     output$inputcases <- inputcases
 
-
-    conds <- conditions
-    if (all(is.element(colnames(p.sol$reduced$expressions), conditions))) {
-        conds <- colnames(p.sol$reduced$expressions)
-    }
-    else {
-        if (all(is.element(colnames(p.sol$reduced$expressions), LETTERS))) {
-            conds <- conditions[match(colnames(p.sol$reduced$expressions), LETTERS)]
-        }
+    # Chart columns follow the explained configurations in inputt.
+    casesForPrimes <- function(chart, primes) {
+        rows <- match(primes, rownames(chart))
+        vapply(rows, function(row) {
+            paste(inputcases[which(chart[row, ])], collapse = "; ")
+        }, character(1))
     }
 
+    # Both fits use the names written on the implicants, including existing
+    # single-letter names that are not in alphabetical order.
+    fit.data <- indata
+    names(fit.data)[seq_along(conditions)] <- colnms
+    fit.outcome <- tt$options$outcome
+    if (is.element(outcome, colnms)) {
+        names(fit.data)[ncol(fit.data)] <- "QCAOUTCOME"
+        fit.outcome <- sub(outcome, "QCAOUTCOME", fit.outcome, fixed = TRUE)
+    }
+
+    fit.args <- list(
+        outcome = fit.outcome,
+        data = fit.data,
+        relation = "sufficiency",
+        neg.out = neg.out,
+        minimize = TRUE,
+        use.letters = use.letters,
+        show.cases = TRUE
+    )
+    fit.args$use.labels <- output$tt$use.labels
+
+    # The model and its intermediate solutions share the same calibrated
+    # columns. Evaluate their implicants before converting them to formulas.
+    literals <- NULL
     if (!is.element("simplify", names(dots))) {
-        poflist <- list(
-            setms = paste(
-                rownames(p.sol$reduced$expressions),
-                collapse = "+"
-            ),
-            outcome = tt$options$outcome,
-            data = indata,
-            relation = "sufficiency",
-            use.labels = use.labels,
-            neg.out = neg.out,
-            minimize = TRUE,
-            use.letters = tt$options$use.letters,
-            show.cases = TRUE,
-            cases = expr.cases
-        )
-
-        if (poflist$use.letters) {
-            names(poflist$data)[seq(length(conditions))] <- LETTERS[seq(length(conditions))]
+        if (
+            !length(expression.levels) && !anyNA(indata) &&
+            identical(colnames(output$primes), colnms) &&
+            all(grepl("^[A-Z][A-Za-z0-9_.]*$", colnms))
+        ) {
+            literals <- pof_literals(tt$recoded.data[conditions], noflevels)
         }
-
-        if (length(output$solution) > 1) {
+        poflist <- fit.args
+        if (is.null(literals)) {
+            poflist$setms <- paste(rownames(output$primes), collapse = "+")
+        }
+        else {
+            poflist$setms <- pof_terms(output$primes, literals, rownames(indata))
+        }
+        poflist$cases <- casesForPrimes(p.sol$mtrx, rownames(output$primes))
+        if (length(output$solution) > 1L) {
             poflist$solution.list <- output$solution
             poflist$essential <- output$essential
         }
-
-        poflist$use.labels <- output$tt$use.labels
         if (length(expression.levels)) {
             poflist$level.values <- expression.levels
         }
@@ -799,9 +770,6 @@
         Total = nofcases1 + nofcases0 + nofcasesC
     )
 
-    # output$options$warn1conf <- ifelse(nrow(pos.matrix) == 1 & !incl.rem, TRUE, FALSE)
-    mtrx <- p.sol$mtrx[p.sol$all.PIs, , drop = FALSE]
-
     SA <- TRUE
     if (is.element("SA", names(dots))) {
         SA <- dots$SA
@@ -820,6 +788,13 @@
             expr.columns,
             PACKAGE = "QCA"
         )
+        if (length(temporal)) {
+            for (i in seq_along(output$SA)) {
+                if (NROW(output$SA[[i]]) > 0L) {
+                    rownames(output$SA[[i]]) <- configurationRows(output$SA[[i]], row.levels)
+                }
+            }
+        }
 
 
         prettyNums <- formatC(
@@ -829,29 +804,17 @@
         )
 
 
-        # return(list(dir.exp = dir.exp, include = include, c.sol = c.sol, p.sol = p.sol,
-        #             mv = mv, inputt = inputt, row.dom = row.dom,
-        #             rownms=rownms, all.sol=all.sol, conditions = conditions,
-        #             noflevels = noflevels, output = output, pos.matrix = pos.matrix,
-        #             exclude = exclude, collapse = collapse))
-
-
-        if (!is.null(dir.exp) & !identical(include, "")) {
-            if (!identical(c.sol$solution.list, NA)) {
-
-            # return(list(data = recdata, outcome = outcome, conditions = conditions, noflevels = noflevels, dir.exp = dir.exp))
+        if (
+            !is.null(dir.exp) && !identical(include, "") &&
+            !identical(c.sol$solution.list, NA)
+        ) {
             dir.exp <- verify.dir.exp(
                 recdata, outcome, conditions, noflevels, dir.exp, enter, level.values
             )
-            isoliscsol <- identical(dir.exp, matrix(0L, ncol = length(conditions)))
+            no.assumptions <- identical(dir.exp, matrix(0L, ncol = length(conditions))) ||
+                all(vapply(output$SA, is.null, logical(1)))
 
-            # return(dir.exp)
-            # return(list(dir.exp = dir.exp, cexpressions = c.sol$expressions,
-            #     csol.matrix = c.sol$sol.matrix, pexpressions = p.sol$expressions,
-            #     psol.matrix = p.sol$sol.matrix, SA = output$SA, noflevels = as.integer(noflevels)))
-            # bla <- .Call("C_getEC", aa[[1]], aa[[2]], aa[[3]], aa[[4]], aa[[5]], aa[[6]], aa[[7]])
-
-            if (all(unlist(lapply(output$SA, is.null))) | isoliscsol) {
+            if (no.assumptions) {
                 ECmat <- as.data.frame(matrix(ncol = length(conditions), nrow = 0))
                 colnames(ECmat) <- colnames(inputt)
             }
@@ -866,138 +829,160 @@
                     output$SA,
                     as.integer(noflevels),
                     PACKAGE = "QCA"
-
                 )
             }
 
-            tt.rows <- admisc::writePIs(
-                impmat = inputt,
-                mv = mv,
-                collapse = collapse
+            fitIntermediate <- function(c.s, ec) {
+                if (no.assumptions) {
+                    model <- c.sol
+                    model$solution.list[[1]] <- c.sol$solution.list[[1]][c.s]
+                }
+                else {
+                    pos.matrix.i.sol <- unique(as.matrix(rbind(pos.matrix, ec + 1L)))
+                    callist$expressions <- .Call(
+                        "C_QMC", pos.matrix.i.sol, noflevels, PACKAGE = "QCA"
+                    )
+                    model <- do.call("getSolution", callist)
+                }
+
+                solutions <- model$solution.list[[1]]
+                essential <- model$solution.list[[2]]
+                fit.primes <- rownames(model$reduced$expressions)
+                if (length(solutions) == 1L) {
+                    fit.primes <- solutions[[1L]]
+                }
+
+                chart <- model$mtrx
+                class(chart) <- c("matrix", "QCA_pic")
+                expr.cases <- casesForPrimes(chart, fit.primes)
+
+                if (is.null(literals)) {
+                    args <- fit.args
+                    args$setms <- paste(fit.primes, collapse = "+")
+                    args$cases <- expr.cases
+                    if (length(expression.levels)) {
+                        args$level.values <- expression.levels
+                    }
+                }
+                else {
+                    # The outer fit has already prepared the calibrated data and
+                    # evaluated the outcome. Only the terms and models change.
+                    args <- output$IC$options
+                    args$cases <- expr.cases
+                    args$show.cases <- TRUE
+                    args$solution.list <- NULL
+                    args$essential <- NULL
+                    primes <- model$reduced$expressions[fit.primes, , drop = FALSE]
+                    args$setms <- pof_terms(primes, literals, rownames(indata))
+                }
+
+                if (length(solutions) > 1L) {
+                    args$solution.list <- solutions
+                    if (!identical(solutions, essential)) {
+                        args$essential <- essential
+                    }
+                }
+
+                if (is.null(literals)) {
+                    fit <- do.call("pof", args)
+                }
+                else {
+                    fit <- pof_fit(pof_matrix(args$setms), args, output$IC$categories)
+                }
+                fit$options$show.cases <- show.cases
+                pims <- fit$pims
+                attr(pims, "conditions") <- conditions
+                fit$pims <- NULL
+
+                return(list(
+                    EC = as.data.frame(ec),
+                    solution = solutions,
+                    essential = essential,
+                    primes = model$reduced$expressions,
+                    PIchart = chart,
+                    IC = fit,
+                    pims = pims
+                ))
+            }
+
+            n.conservative <- ncol(c.sol$sol.matrix)
+            n.parsimonious <- ncol(p.sol$sol.matrix)
+            i.sol <- vector("list", n.conservative * n.parsimonious)
+            names(i.sol) <- paste0(
+                "C", rep(seq_len(n.conservative), each = n.parsimonious),
+                "P", seq_len(n.parsimonious)
             )
+            if (length(i.sol) > 1L) {
+                if (no.assumptions) {
+                    fit.index <- rep(seq_len(n.conservative), each = n.parsimonious)
+                }
+                else {
+                    # C_getSA returns configurations in row-number order.
+                    # The same easy rows produce the same chart and fit.
+                    assumption.rows <- lapply(output$SA, rownames)
+                    easy.keys <- vapply(seq_along(easy.rows), function(i) {
+                        p.s <- (i - 1L) %% n.parsimonious + 1L
+                        paste(assumption.rows[[p.s]][easy.rows[[i]]], collapse = ",")
+                    }, character(1))
+                    fit.index <- match(easy.keys, unique(easy.keys))
+                }
+                fits <- vector("list", max(fit.index))
+                skipCache <- function(condition) {
+                    cacheable <<- FALSE
+                }
+            }
 
-            i.sol <- vector("list", ncol(c.sol$sol.matrix)*ncol(p.sol$sol.matrix))
-            index <- 1
-
-            for (c.s in seq(ncol(c.sol$sol.matrix))) {
-
-                for (p.s in seq(ncol(p.sol$sol.matrix))) {
-                    # print(p.s)
-                    names(i.sol)[index] <- paste("C", c.s, "P", p.s, sep = "")
-
-                    if (all(unlist(lapply(output$SA, is.null))) | isoliscsol) {
-                        i.sol[[index]]$EC <- ECmat
-                        i.sol[[index]]$DC <- ECmat
-                        i.sol.index <- c.sol
-                        i.sol.index$solution.list[[1]] <- c.sol$solution.list[[1]][c.s]
+            index <- 1L
+            for (c.s in seq_len(n.conservative)) {
+                for (p.s in seq_len(n.parsimonious)) {
+                    if (no.assumptions) {
+                        assumptions <- ECmat
+                        easy <- integer(0)
+                        difficult <- ECmat
                     }
                     else {
                         assumptions <- output$SA[[p.s]]
                         easy <- easy.rows[[index]]
-                        i.sol[[index]]$EC <- assumptions[easy, , drop = FALSE]
-                        difficult <- setdiff(seq_len(NROW(assumptions)), easy)
-                        i.sol[[index]]$DC <- assumptions[difficult, , drop = FALSE]
-                        pos.matrix.i.sol <- unique(as.matrix(rbind(
-                            pos.matrix, i.sol[[index]]$EC + 1L
-                        )))
-                        expressions <- .Call(
-                            "C_QMC",
-                            pos.matrix.i.sol,
-                            noflevels,
-                            PACKAGE = "QCA"
-                        )
-
-                        callist$expressions <- expressions
-                        # return(callist)
-                        i.sol.index <- do.call("getSolution", callist)
-
-                        i.sol.index$expressions <- i.sol.index$expressions[rowSums(i.sol.index$mtrx) > 0, , drop = FALSE]
+                        remaining <- setdiff(seq_len(NROW(assumptions)), easy)
+                        difficult <- assumptions[remaining, , drop = FALSE]
                     }
 
-                    i.sol[[index]]$solution       <- i.sol.index$solution.list[[1]]
-                    i.sol[[index]]$essential      <- i.sol.index$solution.list[[2]]
-                    i.sol[[index]]$primes         <- i.sol.index$reduced$expressions
-                    i.sol[[index]]$PIchart        <- i.sol.index$mtrx
-                    class(i.sol[[index]]$PIchart) <- c("matrix", "QCA_pic")
-
-
-                    i.sol[[index]]$c.sol          <- c.sol$solution.list[[1]][[c.s]]
-                    i.sol[[index]]$p.sol          <- p.sol$solution.list[[1]][[p.s]]
-
-                    fit.primes <- rownames(i.sol[[index]]$primes)
-                    if (length(i.sol[[index]]$solution) == 1L) {
-                        fit.primes <- i.sol[[index]]$solution[[1L]]
-                    }
-                    expr.cases <- rep(NA, length(fit.primes))
-
-
-                    if (use.letters) {
-                        mtrxlines <- makeChart(
-                            primes = fit.primes,
-                            configs = tt.rows,
-                            snames = LETTERS[seq(length(conditions))],
-                            mv = mv,
-                            noflevels = noflevels
-                        )
+                    if (length(i.sol) == 1L) {
+                        model.fit <- fitIntermediate(c.s, assumptions[easy, , drop = FALSE])
                     }
                     else {
-                        mtrxlines <- makeChart(
-                            primes = fit.primes,
-                            configs = tt.rows,
-                            snames = conditions,
-                            mv = mv,
-                            noflevels = noflevels
-                        )
+                        fit.row <- fit.index[index]
+                        model.fit <- fits[[fit.row]]
+                        if (is.null(model.fit)) {
+                            cacheable <- TRUE
+                            # Let each affected pair report its own diagnostics.
+                            model.fit <- withCallingHandlers(
+                                fitIntermediate(c.s, assumptions[easy, , drop = FALSE]),
+                                warning = skipCache, message = skipCache
+                            )
+                            if (cacheable) {
+                                fits[[fit.row]] <- model.fit
+                            }
+                        }
                     }
 
-
-                    # which() also fixes a possibility that truthTable() doesn't correctly subsets cases
-                    # bug fix 2016.06.10 Carsten and Nena
-                    for (l in seq(length(expr.cases))) {
-                        expr.cases[l] <- paste(inputcases[which(mtrxlines[l, ])], collapse="; ")
-                    }
-
-                    poflist <- list(
-                        setms = paste(fit.primes, collapse = "+"),
-                        outcome = tt$options$outcome,
-                        data = indata,
-                        relation = "sufficiency",
-                        use.labels = use.labels,
-                        neg.out = neg.out,
-                        minimize = TRUE,
-                        use.letters = tt$options$use.letters,
-                        show.cases = TRUE,
-                        cases = expr.cases
+                    i.sol[[index]] <- list(
+                        EC = model.fit$EC,
+                        DC = difficult,
+                        solution = model.fit$solution,
+                        essential = model.fit$essential,
+                        primes = model.fit$primes,
+                        PIchart = model.fit$PIchart,
+                        c.sol = c.sol$solution.list[[1]][[c.s]],
+                        p.sol = p.sol$solution.list[[1]][[p.s]],
+                        IC = model.fit$IC,
+                        pims = model.fit$pims
                     )
-
-                    if (length(i.sol.index$solution.list[[1]]) > 1) {
-                        poflist$solution.list <- i.sol.index$solution.list[[1]]
-                        if (!identical(i.sol.index$solution.list[[1]], i.sol.index$solution.list[[2]])) {
-                            poflist$essential <- i.sol.index$solution.list[[2]]
-                        }
-                    }
-
-                    poflist$use.labels <- output$tt$use.labels
-                    if (length(expression.levels)) {
-                        poflist$level.values <- expression.levels
-                        if (poflist$use.letters) {
-                            names(poflist$data)[seq_along(conditions)] <- colnms
-                        }
-                    }
-                    # return(poflist)
-                    i.sol[[index]]$IC <- do.call("pof", poflist)
-                    i.sol[[index]]$IC$options$show.cases <- show.cases
-
-                    i.sol[[index]]$pims <- i.sol[[index]]$IC$pims
-                    attr(i.sol[[index]]$pims, "conditions") <- conditions
-                    i.sol[[index]]$IC$pims <- NULL
-                    index <- index + 1
+                    index <- index + 1L
                 }
             }
             output$i.sol <- i.sol
-        }}
-
-        # transform the SAs and the easy counterfactuals in data frames
+        }
 
         names(output$SA) <- paste("M", prettyNums, sep = "")
         output$SA <- lapply(output$SA, as.data.frame)
@@ -1008,13 +993,6 @@
             call. = FALSE
         )
     }
-
-    if (any(names(output) == "i.sol")) {
-        for (i in seq(length(output$i.sol))) {
-            output$i.sol[[i]]$EC <- as.data.frame(output$i.sol[[i]]$EC)
-        }
-    }
-
 
     if (!methods::is(input, "QCA_tt")) {
         output$tt$options$outcome <- outcome.copy

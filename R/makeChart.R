@@ -35,12 +35,7 @@
         if (
             !is.element("getSolution", names(dots)) &&
             (
-                any(
-                    apply(primes, 1, sum) == 0
-                ) |
-                any(
-                    apply(configs, 1, sum) == 0
-                )
+                any(rowSums(primes) == 0) || any(rowSums(configs) == 0)
             )
         ) {
             admisc::stopError(
@@ -49,24 +44,30 @@
             
         }
 
-        if (nrow(primes == 1) & sum(primes) == 0) {
-            mtrx = matrix(nrow = 0, ncol = nrow(configs))
+        if (sum(primes) == 0) {
+            mtrx <- matrix(nrow = 0, ncol = nrow(configs))
         }
         else {
-            primes2 <- matrix(logical(length(primes)), dim(primes))
-            primes2[primes > 0] <- TRUE
-
-            mtrx <- sapply(seq(nrow(primes)), function(x) {
-                apply(configs, 1, function(y) {
-                    all(primes[x, primes2[x, ]] == y[primes2[x, ]])
-                })
-            })
-
-            if (nrow(configs) == 1) {
-                mtrx <- matrix(mtrx)
+            if (ncol(primes) == ncol(configs)) {
+                # Zero leaves a condition unspecified. Each other level rules
+                # out all configurations with a different value in this column.
+                mtrx <- matrix(TRUE, nrow = nrow(primes), ncol = nrow(configs))
+                for (j in seq_len(ncol(primes))) {
+                    values <- primes[, j]
+                    for (level in unique(values[values > 0])) {
+                        mtrx[values == level, configs[, j] != level] <- FALSE
+                    }
+                }
             }
             else {
-                mtrx <- t(mtrx)
+                # Temporal expressions can omit condition columns.
+                mtrx <- matrix(FALSE, nrow = nrow(primes), ncol = nrow(configs))
+                for (i in seq_len(nrow(primes))) {
+                    specified <- primes[i, ] > 0
+                    mtrx[i, ] <- apply(configs, 1, function(y) {
+                        all(primes[i, specified] == y[specified])
+                    })
+                }
             }
 
             rownames(mtrx) <- admisc::writePIs(

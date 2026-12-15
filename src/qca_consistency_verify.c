@@ -12,6 +12,8 @@ typedef struct {
     NsatBudget budget;
     int *levels, *term, *coordinates, *primes;
     double *memberships;
+    uint64_t *crisp;
+    size_t words;
     size_t count, capacity, cached_primes, largest_singleton_group;
 } ConsistencyCheck;
 
@@ -27,6 +29,14 @@ typedef struct {
 static bool invalid(ConsistencyCheck *v)
 {
     return nsat_stop(&v->budget, NSAT_ERROR, NSAT_STOP_INPUT);
+}
+
+static void *allocate_case_rows(ConsistencyCheck *v, size_t count, size_t row_bytes);
+
+static void release_crisp(ConsistencyCheck *v) {
+    if (!v->crisp) return;
+    nsat_free(&v->budget, v->crisp, (v->q->conditions + 1) * v->words * sizeof(uint64_t));
+    v->crisp = NULL;
 }
 
 static bool validate(ConsistencyCheck *v)
@@ -48,6 +58,16 @@ static bool validate(ConsistencyCheck *v)
     v->coordinates = nsat_alloc(&v->budget, width, sizeof(int));
     if (!v->levels || !v->term || !v->coordinates) return false;
     if (!nsat_copy(&v->budget, v->term, NULL, width * sizeof(int))) return false;
+    /* Build private condition and outcome masks during the charged input
+     * scan. Avoid extra storage on small inputs and single-literal scans.
+     * Polling queries keep their original per-literal checkpoints. */
+    if (q->pi_cons > 0 && q->depth > 1 && !v->budget.limits.poll &&
+        width * q->cases >= 128) {
+        v->words = ((size_t)q->cases + 63) / 64;
+        size_t bytes = (width + 1) * v->words * sizeof(uint64_t);
+        if (bytes <= nsat_memory_available(&v->budget) && bytes <= 8u * 1024u * 1024u)
+            v->crisp = allocate_case_rows(v, width + 1, v->words * sizeof(uint64_t));
+    }
     bool positive = false;
     for (int c = 0; c <= q->conditions; ++c) {
         if (c < q->conditions) {
@@ -66,6 +86,7 @@ static bool validate(ConsistencyCheck *v)
                 if (value + 1 > v->levels[c]) v->levels[c] = value + 1;
             }
         }
+        if (c < q->conditions && (q->fuzzy[c] || v->levels[c] > 2)) release_crisp(v);
         for (int r = 0; r < q->cases; ++r) {
             if (!nsat_work(&v->budget, 1)) return false;
             double value = q->data[(size_t)c * q->cases + r];
@@ -73,6 +94,12 @@ static bool validate(ConsistencyCheck *v)
             if (c == q->conditions || q->fuzzy[c]) {
                 if (value > 1) return invalid(v);
             } else if (value != floor(value)) return invalid(v);
+            if (v->crisp) {
+                uint64_t *word = v->crisp + c * v->words + r / 64;
+                if (!(r & 63)) *word = 0;
+                if (value == 1) *word |= UINT64_C(1) << (r & 63);
+                else if (value != 0) release_crisp(v);
+            }
         }
     }
     return positive || invalid(v);
@@ -187,12 +214,31 @@ static bool eligible(ConsistencyCheck *v, int depth) {
     }
     if (!covers || q->pi_cons == 0) return covers;
     double total = 0.0, overlap = 0.0;
-    const double *outcome = q->data + (size_t)q->conditions * q->cases;
-    for (int r = 0; r < q->cases; ++r) {
-        double value = candidate_membership(v, r, depth);
-        if (v->budget.status != NSAT_OK) return false;
-        total += value;
-        overlap += value < outcome[r] ? value : outcome[r];
+    /* A conjunction of binary equalities is an intersection. Charge the
+     * same work as the scalar scan, falling back at a partial allowance. */
+    uint64_t cost = (uint64_t)depth * q->cases;
+    if (v->crisp && cost <= remaining_work(&v->budget)) {
+        if (!nsat_work(&v->budget, cost)) return false;
+        for (size_t w = 0; w < v->words; ++w) {
+            uint64_t hit = UINT64_MAX;
+            if (w + 1 == v->words && q->cases % 64)
+                hit = (UINT64_C(1) << (q->cases % 64)) - 1;
+            for (int i = 0; i < depth; ++i) {
+                int c = v->coordinates[i];
+                uint64_t ones = v->crisp[c * v->words + w];
+                hit &= v->term[c] == 1 ? ~ones : ones;
+            }
+            total += __builtin_popcountll(hit);
+            overlap += __builtin_popcountll(hit & v->crisp[q->conditions * v->words + w]);
+        }
+    } else {
+        const double *outcome = q->data + (size_t)q->conditions * q->cases;
+        for (int r = 0; r < q->cases; ++r) {
+            double value = candidate_membership(v, r, depth);
+            if (v->budget.status != NSAT_OK) return false;
+            total += value;
+            overlap += value < outcome[r] ? value : outcome[r];
+        }
     }
     /* consistency() rejects NaN; never turn unsupported arithmetic into a
      * certificate. The independent comparison matches !altb(score, pi.cons). */
@@ -227,6 +273,9 @@ static bool add_prime(ConsistencyCheck *v) {
         size_t capacity = v->capacity ? v->capacity * 2 : 16, cells;
         if (capacity < v->capacity || capacity > INT_MAX ||
             !nsat_mul(capacity, width, &cells)) return invalid(v);
+        /* Optional masks must never displace a required PI allocation. */
+        if (v->crisp && cells > nsat_memory_available(&v->budget) / sizeof(int))
+            release_crisp(v);
         int *primes = nsat_alloc(&v->budget, cells, sizeof(int));
         if (!primes) return false;
         if (!nsat_copy(&v->budget, primes, v->primes, v->count * width * sizeof(int))) {
@@ -294,6 +343,7 @@ static bool rebuild_primes(ConsistencyCheck *v, bool index_singletons, bool empt
             }
         }
     }
+    release_crisp(v);
     return true;
 }
 
@@ -387,8 +437,7 @@ static int find_singleton_prime(ConsistencyCheck *v, const int *term) {
 }
 
 static void *allocate_case_rows(ConsistencyCheck *v, size_t count, size_t row_bytes) {
-    /* This is optional and there are no further mandatory allocations.
-     * Use a trial budget so memory failure cannot stop the uncached proof.
+    /* Use a trial budget so memory failure cannot stop the uncached proof.
      * The uninitialized allocation takes no work and adds no poll point. */
     NsatBudget optional = v->budget;
     NsatResources resources;
@@ -574,6 +623,7 @@ static NsatStatus finish(ConsistencyCheck *v, NsatStatus result)
 {
     if (v->budget.status != NSAT_OK) result = v->budget.status;
     size_t width = v->q && v->q->conditions > 0 ? (size_t)v->q->conditions : 0;
+    release_crisp(v);
     nsat_free(&v->budget, v->levels, width * sizeof(int));
     nsat_free(&v->budget, v->term, width * sizeof(int));
     nsat_free(&v->budget, v->coordinates, width * sizeof(int));

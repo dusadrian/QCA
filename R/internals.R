@@ -212,3 +212,203 @@
 
     return(list(incl.cov = cbind(incl.cov, toadd), add = add))
 }
+
+
+`pof_binary` <- function(x, relation, info) {
+    # Only explicit products of unambiguous column names can be read
+    # directly. Let admisc handle labels, compact notation and diagnostics.
+    if (
+        !length(x) || (length(x) == 2L && (is.na(relation) || grepl("[*+]", x[2L]))) ||
+        any(grepl("^[*+]|[*+]$|[*+][*+]", x))
+    ) {
+        return(NULL)
+    }
+    terms <- strsplit(x[1L], "+", fixed = TRUE)[[1L]]
+    factors <- strsplit(terms, "*", fixed = TRUE)
+    tokens <- c(unlist(factors), x[-1L])
+    columns <- sub("^~", "", tokens)
+    snames <- names(info$data)
+    index <- match(columns, snames)
+    if (
+        !length(terms) || anyNA(index) || anyDuplicated(snames) ||
+        any(!grepl("^[A-Z][A-Za-z0-9_]*$", columns)) ||
+        any(info$noflevels[index] != 2L) ||
+        any(is.element(columns, unlist(info$categories, use.names = FALSE)))
+    ) {
+        return(NULL)
+    }
+
+    values <- ifelse(startsWith(tokens, "~"), "0", "1")
+    outmtrx <- NA
+    if (length(x) == 2L) {
+        last <- length(index)
+        if (is.element(index[last], index[-last])) {
+            return(NULL)
+        }
+        outmtrx <- matrix(values[last], dimnames = list(x[2L], columns[last]))
+        index <- index[-last]
+        values <- values[-last]
+    }
+
+    used <- sort.int(unique(index))
+    cells <- cbind(rep(seq_along(terms), lengths(factors)), match(index, used))
+    if (anyDuplicated(cells, MARGIN = 1L)) {
+        return(NULL)
+    }
+    condmtrx <- matrix(
+        "-1", nrow = length(terms), ncol = length(used),
+        dimnames = list(terms, snames[used])
+    )
+    condmtrx[cells] <- values
+    return(list(
+        condmtrx = condmtrx, outmtrx = outmtrx, expression = x[1L],
+        oexpr = x[1L], relation = relation, multivalue = FALSE
+    ))
+}
+
+
+`pof_evaluate` <- function(expression, translated, data, separate = TRUE) {
+    # The parser has already identified the terms and their columns.
+    # Keep compound category selections and grouped negations in admisc.
+    conditions <- colnames(translated)
+    if (
+        (separate || nrow(translated) == 1L) &&
+        all(grepl("^[A-Z][A-Za-z0-9_.]*$", conditions)) &&
+        all(is.element(conditions, names(data))) &&
+        !grepl("1-|[()]", expression) &&
+        all(is.element(translated, c("-1", "0", "1")))
+    ) {
+        primes <- matrix(
+            as.integer(translated) + 1L, nrow = nrow(translated),
+            dimnames = dimnames(translated)
+        )
+        literals <- pof_literals(data[conditions], rep(2L, length(conditions)))
+        if (!is.null(literals) && all(rowSums(primes) > 0L)) {
+            scores <- pof_terms(primes, literals, rownames(data))
+            if (ncol(scores) == 1L) {
+                return(scores[[1L]])
+            }
+            return(scores)
+        }
+    }
+    return(admisc::compute(expression, data = data, separate = separate))
+}
+
+
+`pof_literals` <- function(data, noflevels) {
+    if (
+        anyNA(data) || any(noflevels > 20L) ||
+        !all(vapply(data, is.numeric, logical(1)))
+    ) {
+        return(NULL)
+    }
+
+    literals <- vector("list", length(data))
+    for (j in seq_along(data)) {
+        x <- as.numeric(data[[j]])
+        if (noflevels[j] == 2L && all(x == 0 | x == 1)) {
+            literals[[j]] <- list(1 - x, x)
+        }
+        else if (any(abs(x - round(x)) >= .Machine$double.eps^0.5)) {
+            if (any(x < 0 | x > 1) || noflevels[j] > 2L) {
+                return(NULL)
+            }
+            literals[[j]] <- list(1 - x, x)
+        }
+        else {
+            # A temporal don't-care belongs to neither crisp category.
+            literals[[j]] <- lapply(seq_len(noflevels[j]) - 1L, function(level) {
+                as.numeric(x == level)
+            })
+        }
+    }
+    return(literals)
+}
+
+
+`pof_terms` <- function(primes, literals, cases) {
+    # Implicants use zero for an omitted condition and level + 1 otherwise.
+    scores <- lapply(seq_len(nrow(primes)), function(i) {
+        term <- primes[i, ]
+        columns <- which(term > 0L)
+        values <- lapply(columns, function(j) literals[[j]][[term[j]]])
+        do.call(pmin, values)
+    })
+    return(structure(
+        scores, names = rownames(primes), row.names = cases, class = "data.frame"
+    ))
+}
+
+
+`pof_solution_list` <- function(result.list, options, categories, x) {
+    solution.list <- options$solution.list
+    setms <- options$setms
+    outcome <- options$outcome
+    relation <- options$relation
+    necessity <- nec(relation)
+    if (necessity) {
+        measures <- c("inclN", "RoN", "covN")
+    }
+    else {
+        measures <- c("inclS", "PRI", "covS")
+    }
+    individual <- vector("list", length(solution.list))
+
+    numeric.sets <- all(vapply(setms, function(z) {
+        is.numeric(z) || is.logical(z)
+    }, logical(1)))
+    if (numeric.sets) {
+        columns <- seq_along(setms)
+        names(columns) <- names(setms)
+        values <- lapply(setms, as.vector)
+    }
+
+    for (i in seq_along(solution.list)) {
+        terms <- solution.list[[i]]
+        temp <- setms[, terms, drop = FALSE]
+        if (numeric.sets) {
+            # Reuse the term memberships and replace the union of all
+            # primes in the last column with the union for this model.
+            scores <- x[, c(columns[terms], ncol(x)), drop = FALSE]
+            scores[, ncol(scores)] <- do.call(pmax, unname(values[terms]))
+        }
+        else {
+            scores <- pof_matrix(temp)
+        }
+
+        fit <- .Call("C_pof", scores, outcome, necessity, PACKAGE = "QCA")
+        fit[fit < 0.0001] <- 0
+
+        rows <- seq_len(ncol(temp))
+        last <- nrow(fit)
+        incl.cov <- list(fit[rows, 1L], fit[rows, 2L], fit[rows, 3L])
+        sol.incl.cov <- list(fit[last, 1L], fit[last, 2L], fit[last, 3L])
+        names(incl.cov) <- names(sol.incl.cov) <- measures
+        if (!necessity) {
+            incl.cov$covU <- fit[rows, 4L]
+            if (length(rows) == 1L) {
+                incl.cov$covU <- NA_real_
+            }
+        }
+
+        individual[[i]] <- list(
+            incl.cov = structure(
+                incl.cov, row.names = names(temp), class = "data.frame"
+            ),
+            sol.incl.cov = structure(
+                sol.incl.cov, row.names = "expression", class = "data.frame"
+            ),
+            pims = as.data.frame(temp)
+        )
+    }
+
+    return(structure(list(
+        overall = result.list,
+        individual = individual,
+        essential = options$essential,
+        pims = as.data.frame(setms),
+        relation = relation,
+        categories = categories,
+        options = options
+    ), class = "QCA_pof"))
+}
